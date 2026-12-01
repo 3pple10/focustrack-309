@@ -643,8 +643,8 @@ export function SingleProjectPage() {
                     : 'No tasks have been added by the project Admin yet.'}
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {sortedTasks.map((task) => {
+                <div className="space-y-3.5">
+                  {sortedTasks.map((task, index) => {
                     const meta = metaById[task.id];
                     const depth = meta?.depth ?? 0;
                     const childLabel = getChildLevelLabel(depth);
@@ -679,13 +679,18 @@ export function SingleProjectPage() {
                         data-task-depth={depth}
                         data-has-children={hasChildren ? 'true' : 'false'}
                         className={cn(
-                          'flex flex-col gap-3 py-3 first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between',
-                          depth === 1 && 'pl-5 sm:pl-6 ml-2 border-l-2 border-indigo-200 dark:border-indigo-900/70',
-                          depth === 2 && 'pl-8 sm:pl-10 ml-5 border-l-2 border-slate-200 dark:border-slate-700',
+                          'flex flex-col gap-4 rounded-xl border transition-colors sm:flex-row sm:items-center sm:justify-between',
+                          depth === 0 &&
+                            'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5',
+                          depth === 0 && index > 0 && 'mt-5',
+                          depth === 1 &&
+                            'ml-4 sm:ml-8 border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/75 dark:bg-indigo-950/35 p-4 sm:px-5 sm:py-4',
+                          depth === 2 &&
+                            'ml-8 sm:ml-14 border-teal-200/80 dark:border-teal-900/60 bg-teal-50/80 dark:bg-teal-950/30 p-3.5 sm:px-4 sm:py-4',
                           isBlocked && task.status === 'todo' && !hasChildren && 'opacity-75',
                         )}
                       >
-                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                        <div className="flex items-start gap-3.5 min-w-0 flex-1">
                           {hasChildren ? (
                             <span
                               className="mt-0.5 text-slate-400 shrink-0"
@@ -753,11 +758,18 @@ export function SingleProjectPage() {
                             </span>
                           )}
 
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                               {depth > 0 && (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                  <CornerDownRight className="h-3 w-3 text-slate-400" />
+                                <span
+                                  className={cn(
+                                    'inline-flex items-center gap-1 text-[11px] font-semibold',
+                                    depth === 1
+                                      ? 'text-indigo-700 dark:text-indigo-300'
+                                      : 'text-teal-700 dark:text-teal-300',
+                                  )}
+                                >
+                                  <CornerDownRight className="h-3 w-3" />
                                   {depth === 1 ? 'Subtask' : 'Sub-subtask'}
                                 </span>
                               )}
@@ -815,14 +827,21 @@ export function SingleProjectPage() {
                             </div>
 
                             {task.description && (
-                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                              <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                                 {task.description}
                               </p>
                             )}
 
                             {hasChildren && (
-                              <div className="flex items-center gap-2.5 pt-0.5">
-                                <div className="h-1.5 w-36 sm:w-44 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                              <div className="flex items-center gap-2.5 pt-1">
+                                <div
+                                  className={cn(
+                                    'h-1.5 w-36 sm:w-44 overflow-hidden rounded-full',
+                                    depth === 1
+                                      ? 'bg-indigo-200/70 dark:bg-indigo-900/50'
+                                      : 'bg-slate-100 dark:bg-slate-800',
+                                  )}
+                                >
                                   <div
                                     className={cn(
                                       'h-full transition-all',
@@ -846,7 +865,7 @@ export function SingleProjectPage() {
 
                             {((meta && meta.blockingTaskTitles.length > 0) ||
                               (meta && meta.unblocksCount > 0 && task.status !== 'done')) && (
-                              <div className="flex flex-wrap items-center gap-3 text-xs">
+                              <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
                                 {meta.blockingTaskTitles.length > 0 && (
                                   <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
                                     <Lock className="h-3 w-3 shrink-0" />
@@ -863,13 +882,13 @@ export function SingleProjectPage() {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2.5 pl-8 sm:pl-0 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 pl-8 sm:pl-0 shrink-0 max-w-full">
                           {isAdmin ? (
                             <select
                               aria-label={`Assignee for ${task.title}`}
                               value={task.assigneeMemberId ?? ''}
                               onChange={(e) => void handleReassignTask(task.id, e.target.value)}
-                              className="h-8 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-2 text-xs text-slate-700 dark:text-slate-200"
+                              className="h-8 max-w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-2 text-xs text-slate-700 dark:text-slate-200"
                             >
                               <option value="">Unassigned</option>
                               {candidates.map((c) => (
@@ -982,22 +1001,24 @@ export function SingleProjectPage() {
                                   {childLabel}
                                 </Button>
                               )}
-                              <button
-                                type="button"
-                                aria-label={`Edit ${task.title}`}
-                                onClick={() => openEditTask(task)}
-                                className="rounded-md p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 cursor-pointer"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Delete ${task.title}`}
-                                onClick={() => void deleteProjectTask(project.id, task.id)}
-                                className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
+                              <span className="inline-flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  aria-label={`Edit ${task.title}`}
+                                  onClick={() => openEditTask(task)}
+                                  className="rounded-md p-1.5 text-slate-400 hover:bg-white/80 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Delete ${task.title}`}
+                                  onClick={() => void deleteProjectTask(project.id, task.id)}
+                                  className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </span>
                             </>
                           )}
                         </div>
