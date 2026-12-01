@@ -151,5 +151,6 @@ test('Dirty Dozen #16: enforces 0..2 subtask depth cap and valid parentTaskId on
 
   assert.ok(rulesText.includes('data.depth >= 0 && data.depth <= 2'));
   assert.ok(rulesText.includes('isValidParentTaskOnCreate(projectId, taskId, incoming())'));
+  assert.ok(rulesText.includes('isValidPersonalParentOnCreate(taskId, incoming())'));
   assert.ok(rulesText.includes("get('depth', 0) < 2"));
 });

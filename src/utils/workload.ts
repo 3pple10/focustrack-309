@@ -86,7 +86,13 @@ export function computeSelfWorkload(params: {
   workloadPct: number;
   workloadStatus: WorkloadStatus;
 } {
-  const personalActiveCount = params.personalTasks.filter((t) => t.status === 'active').length;
+  const personalParentIds = new Set<string>();
+  for (const t of params.personalTasks) {
+    if (t.parentTaskId) personalParentIds.add(t.parentTaskId);
+  }
+  const personalActiveCount = params.personalTasks.filter(
+    (t) => !personalParentIds.has(t.id) && t.status === 'active',
+  ).length;
   const parentTaskIds = new Set<string>();
   for (const t of params.allProjectTasks) {
     if (t.parentTaskId) parentTaskIds.add(t.parentTaskId);

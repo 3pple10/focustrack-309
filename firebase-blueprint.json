@@ -61,6 +61,8 @@
         "alarmTriggered": { "type": "boolean" },
         "status": { "type": "string", "enum": ["active", "done"] },
         "source": { "type": "string", "enum": ["organizer", "quick_capture", "manual"] },
+        "parentTaskId": { "type": "string", "maxLength": 128 },
+        "depth": { "type": "integer", "minimum": 0, "maximum": 2 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

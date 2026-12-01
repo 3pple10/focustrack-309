@@ -148,13 +148,14 @@ async function generateWithRetry(
 ): Promise<{ response: GenerateContentResponse; modelUsed: string; latencyMs: number }> {
   const startedAt = Date.now();
   const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 15000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 24000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 30000 },
   ];
 
-  let lastError: unknown;
+  const attemptErrors: string[] = [];
   for (let i = 0; i < attempts.length; i++) {
     const { model, thinkingLevel, timeoutMs } = attempts[i];
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const response = await Promise.race([
         ai.models.generateContent({
@@ -165,26 +166,35 @@ async function generateWithRetry(
             thinkingConfig: { thinkingLevel },
           },
         }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Model ${model} timed out after ${timeoutMs}ms`)), timeoutMs),
-        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`Model ${model} timed out after ${timeoutMs}ms`)),
+            timeoutMs,
+          );
+        }),
       ]);
       return { response, modelUsed: model, latencyMs: Date.now() - startedAt };
     } catch (err) {
-      lastError = err;
-      const msg = extractReadableError(err).toLowerCase();
+      const readable = extractReadableError(err);
+      attemptErrors.push(`${model}: ${readable}`);
+      const msg = readable.toLowerCase();
       const isAuthOrConfigFatal =
         msg.includes('api_key') ||
         msg.includes('api key') ||
         msg.includes('401') ||
         msg.includes('403') ||
         msg.includes('permission_denied');
-      if (isAuthOrConfigFatal || i === attempts.length - 1) {
+      if (isAuthOrConfigFatal) {
         throw err;
       }
+      if (i === attempts.length - 1) {
+        throw new Error(attemptErrors.join(' | '));
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
-  throw lastError ?? new Error('Gemini AI request failed.');
+  throw new Error(attemptErrors.join(' | ') || 'Gemini AI request failed.');
 }
 
 function normalizePriority(value: unknown): TaskPriority {
@@ -353,12 +363,13 @@ export async function handleQuickCapture(req: ApiRequest, res: ApiResponse): Pro
     const ai = getGeminiClient();
     const systemInstruction = [
       'You are TrackFlow AI Quick Capture assistant. You understand messy, unorganized thoughts in English, Bangla (বাংলা/Banglish), and Hindi (हिन्दी/Hinglish).',
-      'Clean the messy text into clear, concise, actionable tasks and return a preview for user confirmation.',
+      'Clean the messy text into clear, concise, actionable tasks (and optional subtasks/sub-subtasks up to Level 2) and return a preview for user confirmation.',
       'Rules:',
       '1. Reply in the EXACT language the user used.',
       '2. Remove filler words, fix messy phrasing, and split multiple ideas into separate clear tasks.',
       '3. Extract optional 24-hour "HH:mm" scheduledTime and alarmTime if mentioned, otherwise "".',
       '4. Set priority ("high"|"medium"|"low") and starred=true only for truly urgent/important tasks.',
+      '5. HIERARCHY (0 -> 1 -> 2 MAX): If the user mentions a main task with subtasks or sub-subtasks (or steps inside a larger task), output depth=0 (parentTitle=""), depth=1 (parentTitle=exact depth-0 title), and depth=2 (parentTitle=exact depth-1 title). NEVER exceed depth=2. For independent flat tasks, use depth=0 and parentTitle="".',
     ].join('\n');
 
     const { response, modelUsed, latencyMs } = await generateWithRetry(ai, {
@@ -382,8 +393,10 @@ export async function handleQuickCapture(req: ApiRequest, res: ApiResponse): Pro
                   starred: { type: Type.BOOLEAN },
                   alarmTime: { type: Type.STRING },
                   notes: { type: Type.STRING },
+                  parentTitle: { type: Type.STRING },
+                  depth: { type: Type.INTEGER },
                 },
-                required: ['title', 'scheduledTime', 'priority', 'starred', 'alarmTime', 'notes'],
+                required: ['title', 'scheduledTime', 'priority', 'starred', 'alarmTime', 'notes', 'parentTitle', 'depth'],
               },
             },
           },
@@ -398,24 +411,76 @@ export async function handleQuickCapture(req: ApiRequest, res: ApiResponse): Pro
       tasks?: Array<Record<string, unknown>>;
     }>(response.text, {});
 
-    const tasks: AiOrganizedTaskDraft[] = (Array.isArray(parsed.tasks) ? parsed.tasks : [])
-      .map((item, idx) => {
-        const title = String(item.title ?? '').trim().slice(0, 240);
-        if (!title) return null;
-        const priority = normalizePriority(item.priority);
-        return {
-          id: `draft_qc_${Date.now()}_${idx}`,
-          title,
-          scheduledTime: normalizeTimeHHMM(item.scheduledTime),
-          priority,
-          starred: Boolean(item.starred),
-          alarmTime: normalizeTimeHHMM(item.alarmTime),
-          notes: String(item.notes ?? '').trim().slice(0, 500),
-        };
-      })
-      .filter((t): t is AiOrganizedTaskDraft => t !== null);
+    const rawItems = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+    const nowStamp = Date.now();
+    const idByTitle = new Map<string, string>();
+    const depthByTitle = new Map<string, TaskDepth>();
 
-    const sorted = sortPersonalTasksForDisplay(tasks);
+    const tasks: AiOrganizedTaskDraft[] = [];
+    rawItems.forEach((item, idx) => {
+      const title = String(item.title ?? '').trim().slice(0, 240);
+      if (!title) return;
+      const titleKey = title.toLowerCase();
+      let parentTitle = typeof item.parentTitle === 'string' ? item.parentTitle.trim().slice(0, 240) : '';
+      if (parentTitle.toLowerCase() === titleKey) parentTitle = '';
+
+      let parentDraftId: string | null = null;
+      let depth: TaskDepth = 0;
+      if (parentTitle) {
+        const parentKey = parentTitle.toLowerCase();
+        const foundParentId = idByTitle.get(parentKey);
+        const parentDepth = depthByTitle.get(parentKey);
+        if (foundParentId && parentDepth !== undefined && parentDepth < 2) {
+          parentDraftId = foundParentId;
+          depth = (parentDepth + 1) as TaskDepth;
+        }
+      }
+
+      const id = `draft_qc_${nowStamp}_${idx}`;
+      if (!idByTitle.has(titleKey)) {
+        idByTitle.set(titleKey, id);
+        depthByTitle.set(titleKey, depth);
+      }
+
+      const priority = normalizePriority(item.priority);
+      tasks.push({
+        id,
+        title,
+        scheduledTime: normalizeTimeHHMM(item.scheduledTime),
+        priority,
+        starred: Boolean(item.starred),
+        alarmTime: normalizeTimeHHMM(item.alarmTime),
+        notes: String(item.notes ?? '').trim().slice(0, 500),
+        parentDraftId,
+        depth,
+      });
+    });
+
+    // Group in clean preorder (L0 sorted -> L1 sorted -> L2 sorted)
+    const childrenByParent = new Map<string, AiOrganizedTaskDraft[]>();
+    for (const t of tasks) {
+      if (t.parentDraftId) {
+        const list = childrenByParent.get(t.parentDraftId) ?? [];
+        list.push(t);
+        childrenByParent.set(t.parentDraftId, list);
+      }
+    }
+    const ordered: AiOrganizedTaskDraft[] = [];
+    const visited = new Set<string>();
+    const emit = (node: AiOrganizedTaskDraft) => {
+      if (visited.has(node.id)) return;
+      visited.add(node.id);
+      ordered.push(node);
+      for (const child of sortPersonalTasksForDisplay(childrenByParent.get(node.id) ?? [])) {
+        emit(child);
+      }
+    };
+    for (const root of sortPersonalTasksForDisplay(tasks.filter((t) => !t.parentDraftId))) {
+      emit(root);
+    }
+    for (const t of tasks) {
+      if (!visited.has(t.id)) emit(t);
+    }
 
     res.setHeader('X-AI-Model', modelUsed);
     res.setHeader('X-AI-Latency-Ms', String(latencyMs));
@@ -423,12 +488,12 @@ export async function handleQuickCapture(req: ApiRequest, res: ApiResponse): Pro
       assistantMessage:
         typeof parsed.assistantMessage === 'string' && parsed.assistantMessage.trim()
           ? parsed.assistantMessage.trim()
-          : `Cleaned your note into ${sorted.length} clear task(s). Confirm to save.`,
+          : `Cleaned your note into ${ordered.length} clear task(s). Confirm to save.`,
       cleanedSummary:
         typeof parsed.cleanedSummary === 'string' && parsed.cleanedSummary.trim()
           ? parsed.cleanedSummary.trim()
-          : sorted.map((t) => t.title).join(' · '),
-      tasks: sorted,
+          : ordered.map((t) => t.title).join(' · '),
+      tasks: ordered,
     });
   } catch (error) {
     const message = extractReadableError(error);
@@ -523,7 +588,7 @@ export async function handleProjectPlanner(req: ApiRequest, res: ApiResponse): P
       '3. LEVEL 0->1->2 HIERARCHY & PARENT ROLLUPS: depth=0 (Main Task, parentTitle=""), depth=1 (Subtask of a depth-0 task), depth=2 (Sub-subtask of a depth-1 subtask). STRICTLY NEVER exceed depth=2. When a task has child subtasks, set assigneeMemberId="" on the parent container — only leaf tasks get performers and manual dueDates; parents inherit performers & latest dueDate from their babies.',
       '4. NO PARENT-CHILD DEADLOCK: STRICTLY NEVER include a task\'s own parentTitle or any ancestor title inside its dependsOnTitles (subtasks naturally roll up to their parent). dependsOnTitles may only reference sibling steps or other prerequisite tasks.',
       '5. WORKLOAD & SKILLS: For leaf tasks, prefer Free (0-40%) members FIRST, then Medium (41-70%), avoiding Busy (71%+) when possible, and match Profile roleTitle/skills.',
-      '6. CONCISE SCHEMA OUTPUT: Keep description under 90 chars and reason under 65 chars so even large multi-subtask plans (10+ tasks) stay crisp and fast.',
+      '6. CONCISE SCHEMA OUTPUT: Unless the user specifies an exact count, keep new plans focused (4 to 8 tasks/subtasks total) with description under 70 chars and reason under 50 chars so responses stay fast.',
       '7. SUMMARY UPDATE: Return summaryUpdate with 3 concise strings capturing this turn: projectGoal (<=120 chars), recentTopic (<=100 chars), decisionsAndPreferences (<=160 chars).',
     ].join('\n');
 

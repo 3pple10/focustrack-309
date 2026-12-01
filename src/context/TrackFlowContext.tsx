@@ -46,6 +46,7 @@ import type {
   AiOrganizedTaskDraft,
   AiProjectTaskDraft,
   DirectMessage,
+  InitialPersonalTaskDraft,
   InitialProjectTaskDraft,
   NetworkPerson,
   NetworkRequest,
@@ -66,7 +67,6 @@ import type {
 import {
   computePersonWorkload,
   computeSelfWorkload,
-  sortPersonalTasksForDisplay,
 } from '../utils/workload';
 import { buildConversationId, validateNetworkAddTarget } from '../utils/networkDirectory';
 import {
@@ -82,6 +82,13 @@ import {
   MAX_TASK_DEPTH,
   type ParentRollupPatch,
 } from '../utils/gtd';
+import {
+  collectPersonalDescendantIds,
+  computePersonalParentAutoUpdates,
+  getPersonalTaskDepth,
+  organizePersonalTasksHierarchy,
+  type PersonalTaskMeta,
+} from '../utils/personalHierarchy';
 
 function applyParentRollupDemo(
   task: ProjectTask,
@@ -141,6 +148,7 @@ interface TrackFlowContextValue {
   currentUser: UserAccount | null;
   personalTasks: PersonalTask[];
   sortedPersonalTasks: PersonalTask[];
+  personalTaskMetaById: Record<string, PersonalTaskMeta>;
   networkPeople: NetworkPerson[];
   networkWorkloads: PersonWorkloadSummary[];
   networkRequests: NetworkRequest[];
@@ -174,7 +182,13 @@ interface TrackFlowContextValue {
     starred?: boolean;
     alarmTime?: string | null;
     notes?: string;
+    parentTaskId?: string | null;
+    depth?: TaskDepth;
   }) => Promise<void>;
+  addManualPersonalTaskTree: (
+    drafts: InitialPersonalTaskDraft[],
+    existingParentTaskId?: string | null,
+  ) => Promise<void>;
   togglePersonalTaskDone: (taskId: string) => Promise<void>;
   togglePersonalTaskStar: (taskId: string) => Promise<void>;
   updatePersonalTaskAlarm: (taskId: string, alarmTime: string | null) => Promise<void>;
@@ -527,6 +541,15 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
               alarmTriggered: Boolean(data.alarmTriggered),
               status: data.status === 'done' ? 'done' : 'active',
               source: (data.source as PersonalTask['source']) || 'manual',
+              parentTaskId: data.parentTaskId ? String(data.parentTaskId) : null,
+              depth:
+                data.depth === 2
+                  ? 2
+                  : data.depth === 1
+                  ? 1
+                  : data.parentTaskId
+                  ? 1
+                  : 0,
               createdAt: toIsoString(data.createdAt),
               updatedAt: toIsoString(data.updatedAt),
             };
@@ -843,8 +866,8 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
     [projectTasksByProject],
   );
 
-  const sortedPersonalTasks = useMemo(
-    () => sortPersonalTasksForDisplay(personalTasks),
+  const { sortedTasks: sortedPersonalTasks, metaById: personalTaskMetaById } = useMemo(
+    () => organizePersonalTasksHierarchy(personalTasks),
     [personalTasks],
   );
 
@@ -1100,50 +1123,97 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
     }
   }, [mode]);
 
-  // Feature 1 & 2: Save organized or quick-captured tasks ONLY after user clicks Confirm
+  // Feature 1 & 2: Save organized or quick-captured tasks (with 0 -> 1 -> 2 hierarchy) ONLY after user confirms
   const savePersonalTaskDrafts = useCallback(
     async (drafts: AiOrganizedTaskDraft[], source: PersonalTaskSource) => {
       if (!currentUser || drafts.length === 0) return;
+      const validDrafts = drafts.filter((d) => d.title.trim().length > 0);
+      if (validDrafts.length === 0) return;
+
       const nowIso = new Date().toISOString();
       const todayStr = nowIso.slice(0, 10);
 
+      // Pre-assign Firestore IDs and resolve depth top-down (0 -> 1 -> 2)
+      const draftById = new Map(validDrafts.map((d) => [d.id, d]));
+      const idByDraftId = new Map<string, string>();
+      validDrafts.forEach((d) => idByDraftId.set(d.id, makeId('pt')));
+      const resolvedDepthByDraftId = new Map<string, TaskDepth>();
+
+      const resolveDepth = (draftId: string, seen = new Set<string>()): { parentTaskId: string | null; depth: TaskDepth } => {
+        if (resolvedDepthByDraftId.has(draftId)) {
+          const cachedDepth = resolvedDepthByDraftId.get(draftId)!;
+          const d = draftById.get(draftId);
+          const pid = d?.parentDraftId && cachedDepth > 0 ? idByDraftId.get(d.parentDraftId) ?? null : null;
+          return { parentTaskId: pid, depth: cachedDepth };
+        }
+        const d = draftById.get(draftId);
+        if (!d || !d.parentDraftId || d.parentDraftId === draftId || !draftById.has(d.parentDraftId) || seen.has(draftId)) {
+          resolvedDepthByDraftId.set(draftId, 0);
+          return { parentTaskId: null, depth: 0 };
+        }
+        seen.add(draftId);
+        const parentRes = resolveDepth(d.parentDraftId, seen);
+        if (parentRes.depth >= MAX_TASK_DEPTH) {
+          resolvedDepthByDraftId.set(draftId, 0);
+          return { parentTaskId: null, depth: 0 };
+        }
+        const nextDepth = (parentRes.depth + 1) as TaskDepth;
+        resolvedDepthByDraftId.set(draftId, nextDepth);
+        return { parentTaskId: idByDraftId.get(d.parentDraftId) ?? null, depth: nextDepth };
+      };
+
+      const prepared = validDrafts.map((d) => {
+        const { parentTaskId, depth } = resolveDepth(d.id);
+        return {
+          draft: d,
+          id: idByDraftId.get(d.id)!,
+          parentTaskId,
+          depth,
+        };
+      });
+      prepared.sort((a, b) => a.depth - b.depth);
+
+      const created: PersonalTask[] = prepared.map(({ draft: d, id, parentTaskId, depth }) => ({
+        id,
+        userId: currentUser.id,
+        title: d.title.trim().slice(0, 240),
+        notes: (d.notes ?? '').trim().slice(0, 1000),
+        scheduledTime: d.scheduledTime || null,
+        scheduledDate: todayStr,
+        priority: d.priority ?? 'medium',
+        starred: Boolean(d.starred),
+        alarmTime: d.alarmTime || null,
+        alarmTriggered: false,
+        status: 'active',
+        source,
+        parentTaskId,
+        depth,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }));
+
       if (mode === 'demo') {
-        const created: PersonalTask[] = drafts.map((d) => ({
-          id: makeId('pt'),
-          userId: currentUser.id,
-          title: d.title.slice(0, 240),
-          notes: d.notes.slice(0, 1000),
-          scheduledTime: d.scheduledTime,
-          scheduledDate: todayStr,
-          priority: d.priority,
-          starred: d.starred,
-          alarmTime: d.alarmTime,
-          alarmTriggered: false,
-          status: 'active',
-          source,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        }));
         setPersonalTasks((prev) => [...prev, ...created]);
         return;
       }
 
       try {
         const batch = writeBatch(db);
-        for (const d of drafts) {
-          const id = makeId('pt');
-          batch.set(doc(db, 'personalTasks', id), {
+        for (const t of created) {
+          batch.set(doc(db, 'personalTasks', t.id), {
             userId: currentUser.id,
-            title: d.title.slice(0, 240),
-            notes: d.notes.slice(0, 1000),
-            scheduledTime: d.scheduledTime || null,
-            scheduledDate: todayStr,
-            priority: d.priority,
-            starred: Boolean(d.starred),
-            alarmTime: d.alarmTime || null,
+            title: t.title,
+            notes: t.notes,
+            scheduledTime: t.scheduledTime,
+            scheduledDate: t.scheduledDate,
+            priority: t.priority,
+            starred: t.starred,
+            alarmTime: t.alarmTime,
             alarmTriggered: false,
             status: 'active',
             source,
+            parentTaskId: t.parentTaskId ?? null,
+            depth: t.depth ?? 0,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -1164,85 +1234,292 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       starred?: boolean;
       alarmTime?: string | null;
       notes?: string;
+      parentTaskId?: string | null;
+      depth?: TaskDepth;
     }) => {
       if (!currentUser) return;
       const cleanTitle = input.title.trim().slice(0, 240);
       if (!cleanTitle) return;
+
+      const taskById = new Map(personalTasks.map((t) => [t.id, t]));
+      let resolvedParentId: string | null = null;
+      let resolvedDepth: TaskDepth = 0;
+
+      if (input.parentTaskId) {
+        const parent = taskById.get(input.parentTaskId);
+        if (!parent) {
+          toast.error('Parent task could not be found.');
+          return;
+        }
+        const parentDepth = getPersonalTaskDepth(parent, taskById);
+        if (parentDepth >= MAX_TASK_DEPTH) {
+          toast.error('Sub-subtasks (Level 2) cannot have deeper subtasks.');
+          return;
+        }
+        resolvedParentId = parent.id;
+        resolvedDepth = (parentDepth + 1) as TaskDepth;
+      }
+
       const nowIso = new Date().toISOString();
       const todayStr = nowIso.slice(0, 10);
+      const id = makeId('pt');
+      const created: PersonalTask = {
+        id,
+        userId: currentUser.id,
+        title: cleanTitle,
+        notes: (input.notes ?? '').trim().slice(0, 1000),
+        scheduledTime: input.scheduledTime || null,
+        scheduledDate: todayStr,
+        priority: input.priority ?? 'medium',
+        starred: Boolean(input.starred),
+        alarmTime: input.alarmTime || null,
+        alarmTriggered: false,
+        status: 'active',
+        source: 'manual',
+        parentTaskId: resolvedParentId,
+        depth: resolvedDepth,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const ancestorPatches = computePersonalParentAutoUpdates([...personalTasks, created]);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
 
       if (mode === 'demo') {
         setPersonalTasks((prev) => [
-          ...prev,
-          {
-            id: makeId('pt'),
-            userId: currentUser.id,
-            title: cleanTitle,
-            notes: (input.notes ?? '').slice(0, 1000),
-            scheduledTime: input.scheduledTime || null,
-            scheduledDate: todayStr,
-            priority: input.priority ?? 'medium',
-            starred: Boolean(input.starred),
-            alarmTime: input.alarmTime || null,
-            alarmTriggered: false,
-            status: 'active',
-            source: 'manual',
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          },
+          ...prev.map((t) =>
+            patchMap.has(t.id) ? { ...t, status: patchMap.get(t.id)!, updatedAt: nowIso } : t,
+          ),
+          created,
         ]);
         return;
       }
 
-      const id = makeId('pt');
       try {
-        await setDoc(doc(db, 'personalTasks', id), {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'personalTasks', id), {
           userId: currentUser.id,
-          title: cleanTitle,
-          notes: (input.notes ?? '').slice(0, 1000),
-          scheduledTime: input.scheduledTime || null,
+          title: created.title,
+          notes: created.notes,
+          scheduledTime: created.scheduledTime,
           scheduledDate: todayStr,
-          priority: input.priority ?? 'medium',
-          starred: Boolean(input.starred),
-          alarmTime: input.alarmTime || null,
+          priority: created.priority,
+          starred: created.starred,
+          alarmTime: created.alarmTime,
           alarmTriggered: false,
           status: 'active',
           source: 'manual',
+          parentTaskId: resolvedParentId,
+          depth: resolvedDepth,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'personalTasks', p.taskId), {
+            status: p.nextStatus,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `personalTasks/${id}`);
       }
     },
-    [currentUser, mode],
+    [currentUser, mode, personalTasks],
+  );
+
+  const addManualPersonalTaskTree = useCallback(
+    async (drafts: InitialPersonalTaskDraft[], existingParentTaskId?: string | null) => {
+      if (!currentUser || drafts.length === 0) return;
+
+      const existingById = new Map(personalTasks.map((t) => [t.id, t]));
+      let baseParentId: string | null = null;
+      let baseParentDepth = -1;
+
+      if (existingParentTaskId) {
+        const parent = existingById.get(existingParentTaskId);
+        if (!parent) {
+          toast.error('Parent task could not be found.');
+          return;
+        }
+        const pDepth = getPersonalTaskDepth(parent, existingById);
+        if (pDepth >= MAX_TASK_DEPTH) {
+          toast.error('Sub-subtasks (Level 2) cannot have deeper subtasks.');
+          return;
+        }
+        baseParentId = parent.id;
+        baseParentDepth = pDepth;
+      }
+
+      const validDrafts = drafts.filter((d) => d.title.trim().length > 0);
+      if (validDrafts.length === 0) return;
+
+      const draftById = new Map(validDrafts.map((d) => [d.tempId, d]));
+      const idByTempId = new Map<string, string>();
+      validDrafts.forEach((d) => idByTempId.set(d.tempId, makeId('pt')));
+      const resolvedDepthByTemp = new Map<string, TaskDepth>();
+      const resolvedParentByTemp = new Map<string, string | null>();
+      const skipped = new Set<string>();
+
+      const resolveNode = (tempId: string, seen = new Set<string>()): boolean => {
+        if (resolvedDepthByTemp.has(tempId)) return true;
+        if (skipped.has(tempId) || seen.has(tempId)) return false;
+        seen.add(tempId);
+
+        const d = draftById.get(tempId);
+        if (!d) return false;
+
+        if (!d.parentTempId) {
+          const depth = (baseParentId ? baseParentDepth + 1 : 0) as number;
+          if (depth > MAX_TASK_DEPTH) {
+            skipped.add(tempId);
+            return false;
+          }
+          resolvedDepthByTemp.set(tempId, depth as TaskDepth);
+          resolvedParentByTemp.set(tempId, baseParentId);
+          return true;
+        }
+
+        if (!draftById.has(d.parentTempId) || !resolveNode(d.parentTempId, seen)) {
+          skipped.add(tempId);
+          return false;
+        }
+        const pDepth = resolvedDepthByTemp.get(d.parentTempId)!;
+        if (pDepth >= MAX_TASK_DEPTH) {
+          skipped.add(tempId);
+          return false;
+        }
+        resolvedDepthByTemp.set(tempId, (pDepth + 1) as TaskDepth);
+        resolvedParentByTemp.set(tempId, idByTempId.get(d.parentTempId) ?? null);
+        return true;
+      };
+
+      validDrafts.forEach((d) => {
+        resolveNode(d.tempId);
+      });
+
+      const nowIso = new Date().toISOString();
+      const todayStr = nowIso.slice(0, 10);
+
+      const created: PersonalTask[] = validDrafts
+        .filter((d) => resolvedDepthByTemp.has(d.tempId))
+        .map((d) => ({
+          id: idByTempId.get(d.tempId)!,
+          userId: currentUser.id,
+          title: d.title.trim().slice(0, 240),
+          notes: (d.notes ?? '').trim().slice(0, 1000),
+          scheduledTime: d.scheduledTime || null,
+          scheduledDate: todayStr,
+          priority: d.priority ?? 'medium',
+          starred: Boolean(d.starred),
+          alarmTime: d.alarmTime || null,
+          alarmTriggered: false,
+          status: 'active' as PersonalTask['status'],
+          source: 'manual' as PersonalTaskSource,
+          parentTaskId: resolvedParentByTemp.get(d.tempId) ?? null,
+          depth: resolvedDepthByTemp.get(d.tempId) ?? 0,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }))
+        .sort((a, b) => (a.depth ?? 0) - (b.depth ?? 0));
+
+      if (created.length === 0) return;
+
+      const ancestorPatches = computePersonalParentAutoUpdates([...personalTasks, ...created]);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+
+      if (mode === 'demo') {
+        setPersonalTasks((prev) => [
+          ...prev.map((t) =>
+            patchMap.has(t.id) ? { ...t, status: patchMap.get(t.id)!, updatedAt: nowIso } : t,
+          ),
+          ...created,
+        ]);
+        return;
+      }
+
+      try {
+        const batch = writeBatch(db);
+        for (const t of created) {
+          batch.set(doc(db, 'personalTasks', t.id), {
+            userId: currentUser.id,
+            title: t.title,
+            notes: t.notes,
+            scheduledTime: t.scheduledTime,
+            scheduledDate: todayStr,
+            priority: t.priority,
+            starred: t.starred,
+            alarmTime: t.alarmTime,
+            alarmTriggered: false,
+            status: 'active',
+            source: 'manual',
+            parentTaskId: t.parentTaskId ?? null,
+            depth: t.depth ?? 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'personalTasks', p.taskId), {
+            status: p.nextStatus,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'personalTasks');
+      }
+    },
+    [currentUser, mode, personalTasks],
   );
 
   const togglePersonalTaskDone = useCallback(
     async (taskId: string) => {
       const target = personalTasks.find((t) => t.id === taskId);
       if (!target) return;
-      const nextStatus = target.status === 'done' ? 'active' : 'done';
+
+      const hasChildren =
+        Boolean(personalTaskMetaById[taskId]?.hasChildren) ||
+        personalTasks.some((t) => t.parentTaskId === taskId);
+      if (hasChildren) {
+        toast.info('Parent tasks complete automatically when all subtasks finish.');
+        return;
+      }
+
+      const nextStatus: PersonalTask['status'] = target.status === 'done' ? 'active' : 'done';
+      const nowIso = new Date().toISOString();
+      const simulated = personalTasks.map((t) =>
+        t.id === taskId ? { ...t, status: nextStatus, updatedAt: nowIso } : t,
+      );
+      const ancestorPatches = computePersonalParentAutoUpdates(simulated);
+      const patchMap = new Map<string, PersonalTask['status']>(
+        ancestorPatches.map((p) => [p.taskId, p.nextStatus]),
+      );
+      patchMap.set(taskId, nextStatus);
 
       if (mode === 'demo') {
         setPersonalTasks((prev) =>
           prev.map((t) =>
-            t.id === taskId ? { ...t, status: nextStatus, updatedAt: new Date().toISOString() } : t,
+            patchMap.has(t.id) ? { ...t, status: patchMap.get(t.id)!, updatedAt: nowIso } : t,
           ),
         );
         return;
       }
 
       try {
-        await updateDoc(doc(db, 'personalTasks', taskId), {
-          status: nextStatus,
-          updatedAt: serverTimestamp(),
+        const batch = writeBatch(db);
+        patchMap.forEach((statusValue, id) => {
+          batch.update(doc(db, 'personalTasks', id), {
+            status: statusValue,
+            updatedAt: serverTimestamp(),
+          });
         });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `personalTasks/${taskId}`);
       }
     },
-    [mode, personalTasks],
+    [mode, personalTaskMetaById, personalTasks],
   );
 
   const togglePersonalTaskStar = useCallback(
@@ -1301,17 +1578,40 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
 
   const deletePersonalTask = useCallback(
     async (taskId: string) => {
+      const descendantIds = collectPersonalDescendantIds(taskId, personalTasks);
+      const idsToDelete = new Set([taskId, ...descendantIds]);
+      const remaining = personalTasks.filter((t) => !idsToDelete.has(t.id));
+      const ancestorPatches = computePersonalParentAutoUpdates(remaining);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+      const nowIso = new Date().toISOString();
+
       if (mode === 'demo') {
-        setPersonalTasks((prev) => prev.filter((t) => t.id !== taskId));
+        setPersonalTasks((prev) =>
+          prev
+            .filter((t) => !idsToDelete.has(t.id))
+            .map((t) =>
+              patchMap.has(t.id) ? { ...t, status: patchMap.get(t.id)!, updatedAt: nowIso } : t,
+            ),
+        );
         return;
       }
       try {
-        await deleteDoc(doc(db, 'personalTasks', taskId));
+        const batch = writeBatch(db);
+        idsToDelete.forEach((id) => {
+          batch.delete(doc(db, 'personalTasks', id));
+        });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'personalTasks', p.taskId), {
+            status: p.nextStatus,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `personalTasks/${taskId}`);
       }
     },
-    [mode],
+    [mode, personalTasks],
   );
 
   // Feature 4: Network Add (Existing Registered Users Only) / Remove
@@ -3074,6 +3374,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
     currentUser,
     personalTasks,
     sortedPersonalTasks,
+    personalTaskMetaById,
     networkPeople,
     networkWorkloads,
     networkRequests,
@@ -3094,6 +3395,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
     signOut,
     savePersonalTaskDrafts,
     addManualPersonalTask,
+    addManualPersonalTaskTree,
     togglePersonalTaskDone,
     togglePersonalTaskStar,
     updatePersonalTaskAlarm,

@@ -110,7 +110,7 @@ service cloud.firestore {
 
     function isValidPersonalTaskDoc(data) {
       return data.keys().hasAll(['userId', 'title', 'notes', 'priority', 'starred', 'alarmTriggered', 'status', 'source', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['userId', 'title', 'notes', 'scheduledTime', 'scheduledDate', 'priority', 'starred', 'alarmTime', 'alarmTriggered', 'status', 'source', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'title', 'notes', 'scheduledTime', 'scheduledDate', 'priority', 'starred', 'alarmTime', 'alarmTriggered', 'status', 'source', 'parentTaskId', 'depth', 'createdAt', 'updatedAt']) &&
         isValidId(data.userId) &&
         isStringBounded(data.title, 1, 240) &&
         data.notes is string && data.notes.size() <= 1000 &&
@@ -122,8 +122,34 @@ service cloud.firestore {
         data.alarmTriggered is bool &&
         data.status in ['active', 'done'] &&
         data.source in ['organizer', 'quick_capture', 'manual'] &&
+        (!('parentTaskId' in data) || isOptionalNullableString(data.parentTaskId, 128)) &&
+        (!('depth' in data) || (data.depth is int && data.depth >= 0 && data.depth <= 2)) &&
+        (
+          (!('depth' in data) && (!('parentTaskId' in data) || data.parentTaskId == null)) ||
+          ('depth' in data && data.depth == 0 && (!('parentTaskId' in data) || data.parentTaskId == null)) ||
+          ('depth' in data && data.depth in [1, 2] && 'parentTaskId' in data && isValidId(data.parentTaskId))
+        ) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidPersonalParentOnCreate(taskId, data) {
+      return !('parentTaskId' in data) || data.parentTaskId == null || (
+        data.parentTaskId != taskId && (
+          (
+            exists(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)) &&
+            get(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)).data.userId == request.auth.uid &&
+            get(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)).data.get('depth', 0) < 2 &&
+            data.depth == get(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)).data.get('depth', 0) + 1
+          ) || (
+            !exists(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)) &&
+            existsAfter(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)) &&
+            getAfter(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)).data.get('depth', 0) < 2 &&
+            data.depth == getAfter(/databases/$(database)/documents/personalTasks/$(data.parentTaskId)).data.get('depth', 0) + 1
+          )
+        )
+      );
     }
 
     function isValidNetworkPersonDoc(data) {
@@ -387,6 +413,7 @@ service cloud.firestore {
       allow create: if isVerifiedUser() &&
         isValidId(taskId) &&
         isValidPersonalTaskDoc(incoming()) &&
+        isValidPersonalParentOnCreate(taskId, incoming()) &&
         incoming().userId == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;

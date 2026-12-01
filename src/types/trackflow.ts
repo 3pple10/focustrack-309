@@ -44,6 +44,8 @@ export interface PersonalTask {
   alarmTriggered: boolean;
   status: PersonalTaskStatus;
   source: PersonalTaskSource;
+  parentTaskId?: string | null;
+  depth?: TaskDepth;
   createdAt: string;
   updatedAt: string;
 }
@@ -170,6 +172,18 @@ export interface InitialProjectTaskDraft {
   dueDate?: string | null;
 }
 
+export interface InitialPersonalTaskDraft {
+  tempId: string;
+  parentTempId: string | null;
+  depth: TaskDepth;
+  title: string;
+  notes?: string;
+  scheduledTime?: string | null;
+  priority: TaskPriority;
+  starred?: boolean;
+  alarmTime?: string | null;
+}
+
 export type ProjectInviteStatus = 'pending' | 'accepted' | 'declined';
 
 export interface ProjectInvite {
@@ -209,6 +223,8 @@ export interface AiOrganizedTaskDraft {
   starred: boolean;
   alarmTime: string | null;
   notes: string;
+  parentDraftId?: string | null;
+  depth?: TaskDepth;
 }
 
 export interface AiProjectTaskDraft {
