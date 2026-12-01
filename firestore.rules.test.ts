@@ -134,3 +134,22 @@ test('Dirty Dozen #11, #12, #13, #14, #15: blocks emailDirectory listing, chat/D
   assert.ok(rulesText.includes('getAfter(/databases/$(database)/documents/networkRequests/'));
   assert.ok(rulesText.includes('getAfter(/databases/$(database)/documents/projectInvites/'));
 });
+
+test('Dirty Dozen #16: enforces 0..2 subtask depth cap and valid parentTaskId on project tasks', () => {
+  const isValidDepthPayload = (depth: unknown, parentTaskId: unknown): boolean => {
+    if (typeof depth !== 'number' || !Number.isInteger(depth) || depth < 0 || depth > 2) return false;
+    if (depth === 0) return parentTaskId == null;
+    return isValidId(parentTaskId);
+  };
+
+  assert.equal(isValidDepthPayload(0, null), true);
+  assert.equal(isValidDepthPayload(1, 'prjt_root'), true);
+  assert.equal(isValidDepthPayload(2, 'prjt_sub'), true);
+  assert.equal(isValidDepthPayload(3, 'prjt_subsub'), false);
+  assert.equal(isValidDepthPayload(1, null), false);
+  assert.equal(isValidDepthPayload(0, 'prjt_other'), false);
+
+  assert.ok(rulesText.includes('data.depth >= 0 && data.depth <= 2'));
+  assert.ok(rulesText.includes('isValidParentTaskOnCreate(projectId, taskId, incoming())'));
+  assert.ok(rulesText.includes("get('depth', 0) < 2"));
+});

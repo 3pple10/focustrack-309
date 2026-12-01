@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  CornerDownRight,
   Loader2,
   Lock,
   Pencil,
@@ -37,6 +38,7 @@ import {
 import {
   analyzeProjectTasksGTD,
   computeDueDateFromDays,
+  getChildLevelLabel,
   getNextActionForMember,
 } from '../utils/gtd';
 
@@ -92,6 +94,7 @@ export function SingleProjectPage() {
 
   // Manual Add / Edit Task state (Admin-only)
   const [addTaskOpen, setAddTaskOpen] = useState(false);
+  const [manualParentTaskId, setManualParentTaskId] = useState<string | null>(null);
   const [manualTitle, setManualTitle] = useState('');
   const [manualDesc, setManualDesc] = useState('');
   const [manualRoleTag, setManualRoleTag] = useState('');
@@ -228,6 +231,18 @@ export function SingleProjectPage() {
     );
   };
 
+  const openAddTaskDialog = (parentTaskId: string | null = null) => {
+    setManualParentTaskId(parentTaskId);
+    setManualTitle('');
+    setManualDesc('');
+    setManualRoleTag('');
+    setManualPriority('medium');
+    setManualDueDate('');
+    setManualDependsOnIds([]);
+    setManualAssigneeId('');
+    setAddTaskOpen(true);
+  };
+
   const handleManualTaskSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualTitle.trim()) return;
@@ -238,9 +253,11 @@ export function SingleProjectPage() {
       priority: manualPriority,
       dueDate: manualDueDate.trim() || null,
       dependsOnTaskIds: manualDependsOnIds,
+      parentTaskId: manualParentTaskId,
       assigneeMemberId: manualAssigneeId || null,
     });
-    toast.success('Task added to project.');
+    toast.success(manualParentTaskId ? 'Subtask added to project.' : 'Task added to project.');
+    setManualParentTaskId(null);
     setManualTitle('');
     setManualDesc('');
     setManualRoleTag('');
@@ -310,6 +327,7 @@ export function SingleProjectPage() {
           existingTasks: tasks.map((t) => ({
             title: t.title,
             status: t.status,
+            depth: metaById[t.id]?.depth ?? 0,
             assigneeName: t.assigneeName,
           })),
         }),
@@ -568,7 +586,7 @@ export function SingleProjectPage() {
                     Describe what you want to build in Bangla, English, or Hindi. AI sequences GTD tasks with day limits, dependencies, member skills, and lower workload first.
                   </CardDescription>
                 </div>
-                <Button type="button" size="sm" onClick={() => setAddTaskOpen(true)}>
+                <Button type="button" size="sm" onClick={() => openAddTaskDialog(null)}>
                   <Plus className="h-4 w-4" />
                   Add Task Manually
                 </Button>
@@ -686,9 +704,18 @@ export function SingleProjectPage() {
                       {proposedDrafts.map((draft) => (
                         <div
                           key={draft.id}
-                          className="flex flex-col gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:flex-row sm:items-center sm:justify-between"
+                          className={cn(
+                            'flex flex-col gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:flex-row sm:items-center sm:justify-between',
+                            draft.depth === 1 && 'ml-4 border-l-2 border-l-indigo-300 dark:border-l-indigo-800',
+                            draft.depth === 2 && 'ml-8 border-l-2 border-l-slate-300 dark:border-l-slate-700',
+                          )}
                         >
                           <div className="min-w-0 flex-1 space-y-0.5">
+                            {draft.parentTitle && (
+                              <p className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                                {draft.depth === 2 ? 'Sub-subtask' : 'Subtask'} of {draft.parentTitle}
+                              </p>
+                            )}
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {draft.title}
@@ -787,7 +814,7 @@ export function SingleProjectPage() {
                 </CardDescription>
               </div>
               {isAdmin && (
-                <Button type="button" variant="outline" size="sm" onClick={() => setAddTaskOpen(true)}>
+                <Button type="button" variant="outline" size="sm" onClick={() => openAddTaskDialog(null)}>
                   <Plus className="h-4 w-4" />
                   Add Task
                 </Button>
@@ -800,6 +827,11 @@ export function SingleProjectPage() {
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                       Your GTD Next Action
                     </p>
+                    {metaById[myNextAction.id]?.parentChainTitles.length > 0 && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {metaById[myNextAction.id].parentChainTitles.join(' › ')}
+                      </p>
+                    )}
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {myNextAction.title}
                     </p>
@@ -841,6 +873,8 @@ export function SingleProjectPage() {
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {sortedTasks.map((task) => {
                     const meta = metaById[task.id];
+                    const depth = meta?.depth ?? 0;
+                    const childLabel = getChildLevelLabel(depth);
                     const isBlocked = Boolean(meta?.isBlocked);
                     const matchedCandidate = candidates.find(
                       (c) => c.memberId === task.assigneeMemberId,
@@ -860,8 +894,11 @@ export function SingleProjectPage() {
                     return (
                       <div
                         key={task.id}
+                        data-task-depth={depth}
                         className={cn(
                           'flex flex-col gap-3 py-3 first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between',
+                          depth === 1 && 'pl-5 sm:pl-6 ml-2 border-l-2 border-indigo-200 dark:border-indigo-900/70',
+                          depth === 2 && 'pl-8 sm:pl-10 ml-5 border-l-2 border-slate-200 dark:border-slate-700',
                           isBlocked && task.status === 'todo' && 'opacity-75',
                         )}
                       >
@@ -915,6 +952,12 @@ export function SingleProjectPage() {
 
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
+                              {depth > 0 && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                  <CornerDownRight className="h-3 w-3 text-slate-400" />
+                                  {depth === 1 ? 'Subtask' : 'Sub-subtask'}
+                                </span>
+                              )}
                               <span
                                 className={cn(
                                   'text-sm font-medium',
@@ -938,6 +981,11 @@ export function SingleProjectPage() {
                               <span className="text-xs capitalize text-slate-500 dark:text-slate-400">
                                 {task.priority}
                               </span>
+                              {meta && meta.childrenCount > 0 && (
+                                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {meta.childrenDoneCount}/{meta.childrenCount} subtasks accepted
+                                </span>
+                              )}
                               {meta?.dueInfo && (
                                 <span
                                   className={cn(
@@ -963,7 +1011,13 @@ export function SingleProjectPage() {
 
                             {(isBlocked || (meta && meta.unblocksCount > 0 && task.status !== 'done')) && (
                               <div className="flex flex-wrap items-center gap-3 text-xs">
-                                {isBlocked && meta && (
+                                {meta?.hasIncompleteChildren && (
+                                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                                    <Lock className="h-3 w-3 shrink-0" />
+                                    Finish {meta.incompleteChildrenCount} subtask{meta.incompleteChildrenCount === 1 ? '' : 's'} first
+                                  </span>
+                                )}
+                                {meta && meta.blockingTaskTitles.length > 0 && (
                                   <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
                                     <Lock className="h-3 w-3 shrink-0" />
                                     Waiting on: {meta.blockingTaskTitles.join(', ')}
@@ -1084,6 +1138,19 @@ export function SingleProjectPage() {
 
                           {isAdmin && (
                             <>
+                              {childLabel && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label={`Add ${childLabel} under ${task.title}`}
+                                  onClick={() => openAddTaskDialog(task.id)}
+                                  className="h-7 px-2 text-xs text-indigo-600 dark:text-indigo-400"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  {childLabel}
+                                </Button>
+                              )}
                               <button
                                 type="button"
                                 aria-label={`Edit ${task.title}`}
@@ -1321,25 +1388,63 @@ export function SingleProjectPage() {
         </Card>
       )}
 
-      {/* Manual Add Task Dialog (Admin-only) */}
+      {/* Manual Add Task / Subtask Dialog (Admin-only) */}
       {isAdmin && (
         <Dialog open={addTaskOpen} onOpenChange={setAddTaskOpen}>
-          <DialogContent>
+          <DialogContent className="max-h-[88vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Add Project Task</DialogTitle>
-              <DialogDescription>Assign manually to any team member.</DialogDescription>
+              <DialogTitle>
+                {manualParentTaskId
+                  ? (metaById[manualParentTaskId]?.depth ?? 0) === 1
+                    ? 'Add Sub-subtask (Level 2)'
+                    : 'Add Subtask (Level 1)'
+                  : 'Add Project Task'}
+              </DialogTitle>
+              <DialogDescription>
+                {manualParentTaskId
+                  ? `Adding under "${tasks.find((t) => t.id === manualParentTaskId)?.title ?? 'Parent'}". Maximum nesting is Level 2.`
+                  : 'Create a Level 0 task or nest inside an existing Task or Subtask (up to Level 2).'}
+              </DialogDescription>
             </DialogHeader>
             <form onSubmit={handleManualTaskSubmit} className="space-y-4">
               <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="pt-parent">
+                  Parent Task (optional · max Level 2)
+                </label>
+                <select
+                  id="pt-parent"
+                  value={manualParentTaskId ?? ''}
+                  onChange={(e) => setManualParentTaskId(e.target.value || null)}
+                  className="h-10 w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm"
+                >
+                  <option value="">None (Level 0 — Main Task)</option>
+                  {sortedTasks
+                    .filter((t) => (metaById[t.id]?.depth ?? 0) < 2)
+                    .map((t) => {
+                      const d = metaById[t.id]?.depth ?? 0;
+                      return (
+                        <option key={t.id} value={t.id}>
+                          {d === 0 ? `[Task] ${t.title}` : `↳ [Subtask] ${t.title}`}
+                        </option>
+                      );
+                    })}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="pt-title">
-                  Task title
+                  {manualParentTaskId ? 'Subtask title' : 'Task title'}
                 </label>
                 <Input
                   id="pt-title"
                   required
                   value={manualTitle}
                   onChange={(e) => setManualTitle(e.target.value)}
-                  placeholder="e.g. Design checkout page wireframe"
+                  placeholder={
+                    manualParentTaskId
+                      ? 'e.g. Section 1: Technical Scope'
+                      : 'e.g. Assessor Report'
+                  }
                 />
               </div>
 

@@ -46,6 +46,7 @@ import type {
   AiOrganizedTaskDraft,
   AiProjectTaskDraft,
   DirectMessage,
+  InitialProjectTaskDraft,
   NetworkPerson,
   NetworkRequest,
   PersonalTask,
@@ -57,6 +58,7 @@ import type {
   ProjectMessage,
   ProjectTask,
   PublicProfile,
+  TaskDepth,
   TaskPriority,
   UserAccount,
   WorkloadStatus,
@@ -72,7 +74,12 @@ import {
   canUserCompleteProjectTask,
   canUserSubmitProjectTask,
 } from '../utils/projectPermissions';
-import { analyzeProjectTasksGTD } from '../utils/gtd';
+import {
+  analyzeProjectTasksGTD,
+  collectDescendantTaskIds,
+  getTaskDepth,
+  MAX_TASK_DEPTH,
+} from '../utils/gtd';
 
 export type AppMode = 'loading' | 'unauthenticated' | 'firebase' | 'demo';
 
@@ -156,6 +163,7 @@ interface TrackFlowContextValue {
     name: string;
     description: string;
     initialNetworkMemberIds?: string[];
+    initialTasks?: InitialProjectTaskDraft[];
   }) => Promise<string>;
   deleteProject: (projectId: string) => Promise<void>;
   sendProjectInvite: (projectId: string, person: NetworkPerson, roleTitle?: string) => Promise<void>;
@@ -172,6 +180,7 @@ interface TrackFlowContextValue {
       priority?: TaskPriority;
       dueDate?: string | null;
       dependsOnTaskIds?: string[];
+      parentTaskId?: string | null;
       assigneeMemberId?: string | null;
     },
   ) => Promise<void>;
@@ -715,6 +724,15 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
                 dependsOnTaskIds: Array.isArray(data.dependsOnTaskIds)
                   ? data.dependsOnTaskIds.map(String)
                   : [],
+                parentTaskId: data.parentTaskId ? String(data.parentTaskId) : null,
+                depth:
+                  data.depth === 2
+                    ? 2
+                    : data.depth === 1
+                    ? 1
+                    : data.parentTaskId
+                    ? 1
+                    : 0,
                 assigneeMemberId: data.assigneeMemberId ? String(data.assigneeMemberId) : null,
                 assigneeName: data.assigneeName ? String(data.assigneeName) : null,
                 assigneeLinkedUserId: data.assigneeLinkedUserId ? String(data.assigneeLinkedUserId) : null,
@@ -1591,7 +1609,12 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
 
   // Feature 3: Collaborative Projects (Invitation + Acceptance + Admin-only creation/AI)
   const createProject = useCallback(
-    async (input: { name: string; description: string; initialNetworkMemberIds?: string[] }) => {
+    async (input: {
+      name: string;
+      description: string;
+      initialNetworkMemberIds?: string[];
+      initialTasks?: InitialProjectTaskDraft[];
+    }) => {
       if (!currentUser) return '';
       const cleanName = input.name.trim().slice(0, 140);
       if (!cleanName) return '';
@@ -1640,6 +1663,60 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         };
       });
 
+      // Normalize initial 0 -> 1 -> 2 task hierarchy drafts strictly capped at depth 2
+      const rawDrafts = (input.initialTasks ?? []).filter((t) => t.title.trim().length > 0);
+      const orderedDrafts = [
+        ...rawDrafts.filter((t) => !t.parentTempId || t.depth === 0),
+        ...rawDrafts.filter((t) => t.parentTempId && t.depth === 1),
+        ...rawDrafts.filter((t) => t.parentTempId && t.depth === 2),
+      ];
+      const tempToRealId = new Map<string, string>();
+      const realDepthById = new Map<string, TaskDepth>();
+      const createdInitialTasks: ProjectTask[] = [];
+
+      for (const draft of orderedDrafts) {
+        let parentTaskId: string | null = null;
+        let depth: TaskDepth = 0;
+
+        if (draft.parentTempId) {
+          const resolvedParentId = tempToRealId.get(draft.parentTempId);
+          if (!resolvedParentId) continue;
+          const parentDepth = realDepthById.get(resolvedParentId) ?? 0;
+          if (parentDepth >= MAX_TASK_DEPTH) continue;
+          parentTaskId = resolvedParentId;
+          depth = (parentDepth + 1) as TaskDepth;
+        }
+
+        const realId = makeId('prjt');
+        tempToRealId.set(draft.tempId, realId);
+        realDepthById.set(realId, depth);
+        const cleanDueDate =
+          draft.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(draft.dueDate.trim())
+            ? draft.dueDate.trim().slice(0, 20)
+            : null;
+
+        createdInitialTasks.push({
+          id: realId,
+          projectId: projId,
+          adminId: currentUser.id,
+          memberIds,
+          title: draft.title.trim().slice(0, 240),
+          description: draft.description.trim().slice(0, 1000),
+          roleTag: draft.roleTag?.trim().slice(0, 60) || null,
+          priority: draft.priority ?? 'medium',
+          dueDate: cleanDueDate,
+          dependsOnTaskIds: [],
+          parentTaskId,
+          depth,
+          assigneeMemberId: null,
+          assigneeName: null,
+          assigneeLinkedUserId: null,
+          status: 'todo',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+
       if (mode === 'demo') {
         const newProj: Project = {
           id: projId,
@@ -1653,7 +1730,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         };
         setProjects((prev) => [newProj, ...prev]);
         setProjectMembersByProject((prev) => ({ ...prev, [projId]: [adminMember] }));
-        setProjectTasksByProject((prev) => ({ ...prev, [projId]: [] }));
+        setProjectTasksByProject((prev) => ({ ...prev, [projId]: createdInitialTasks }));
         setProjectMessagesByProject((prev) => ({ ...prev, [projId]: [] }));
         if (pendingInvites.length > 0) {
           setProjectInvites((prev) => [...pendingInvites, ...prev]);
@@ -1701,6 +1778,28 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
             networkPersonId: inv.networkPersonId ?? null,
             participantIds: inv.participantIds,
             status: 'pending',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        for (const t of createdInitialTasks) {
+          batch.set(doc(db, 'projects', projId, 'tasks', t.id), {
+            projectId: projId,
+            adminId: currentUser.id,
+            memberIds,
+            title: t.title,
+            description: t.description,
+            roleTag: t.roleTag ?? null,
+            priority: t.priority,
+            dueDate: t.dueDate ?? null,
+            dependsOnTaskIds: [],
+            parentTaskId: t.parentTaskId ?? null,
+            depth: t.depth ?? 0,
+            assigneeMemberId: null,
+            assigneeName: null,
+            assigneeLinkedUserId: null,
+            status: 'todo',
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -2204,6 +2303,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         priority?: TaskPriority;
         dueDate?: string | null;
         dependsOnTaskIds?: string[];
+        parentTaskId?: string | null;
         assigneeMemberId?: string | null;
       },
     ) => {
@@ -2214,6 +2314,26 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       }
       const cleanTitle = input.title.trim().slice(0, 240);
       if (!cleanTitle) return;
+
+      const existingTasks = projectTasksByProject[projectId] ?? [];
+      const taskById = new Map(existingTasks.map((t) => [t.id, t]));
+      let resolvedParentId: string | null = null;
+      let resolvedDepth: TaskDepth = 0;
+
+      if (input.parentTaskId) {
+        const parent = taskById.get(input.parentTaskId);
+        if (!parent) {
+          toast.error('Parent task could not be found.');
+          return;
+        }
+        const parentDepth = getTaskDepth(parent, taskById);
+        if (parentDepth >= MAX_TASK_DEPTH) {
+          toast.error('Sub-subtasks (Level 2) cannot have deeper subtasks.');
+          return;
+        }
+        resolvedParentId = parent.id;
+        resolvedDepth = (parentDepth + 1) as TaskDepth;
+      }
 
       const members = projectMembersByProject[projectId] ?? [];
       const assignee = input.assigneeMemberId ? members.find((m) => m.id === input.assigneeMemberId) : null;
@@ -2237,6 +2357,8 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           priority: input.priority ?? 'medium',
           dueDate: cleanDueDate,
           dependsOnTaskIds: cleanDeps,
+          parentTaskId: resolvedParentId,
+          depth: resolvedDepth,
           assigneeMemberId: assignee?.id ?? null,
           assigneeName: assignee?.name ?? null,
           assigneeLinkedUserId: assignee?.linkedUserId ?? null,
@@ -2262,6 +2384,8 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           priority: input.priority ?? 'medium',
           dueDate: cleanDueDate,
           dependsOnTaskIds: cleanDeps,
+          parentTaskId: resolvedParentId,
+          depth: resolvedDepth,
           assigneeMemberId: assignee?.id ?? null,
           assigneeName: assignee?.name ?? null,
           assigneeLinkedUserId: assignee?.linkedUserId ?? null,
@@ -2273,7 +2397,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/tasks/${taskId}`);
       }
     },
-    [currentUser, mode, projectMembersByProject, projects],
+    [currentUser, mode, projectMembersByProject, projectTasksByProject, projects],
   );
 
   const confirmProjectTaskDrafts = useCallback(
@@ -2287,13 +2411,41 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
 
       const members = projectMembersByProject[projectId] ?? [];
       const existingTasks = projectTasksByProject[projectId] ?? [];
+      const existingById = new Map(existingTasks.map((t) => [t.id, t]));
       const nowIso = new Date().toISOString();
 
-      // Pre-assign IDs so AI-generated intra-batch dependencies resolve cleanly
+      // Pre-assign IDs and track depth so intra-batch dependencies and 0->1->2 hierarchy resolve cleanly
       const preparedIds = drafts.map(() => makeId('prjt'));
       const titleToId = new Map<string, string>();
-      existingTasks.forEach((t) => titleToId.set(t.title.trim().toLowerCase(), t.id));
+      const depthById = new Map<string, TaskDepth>();
+      existingTasks.forEach((t) => {
+        titleToId.set(t.title.trim().toLowerCase(), t.id);
+        depthById.set(t.id, getTaskDepth(t, existingById));
+      });
       drafts.forEach((d, idx) => titleToId.set(d.title.trim().toLowerCase(), preparedIds[idx]));
+
+      const resolveParent = (d: AiProjectTaskDraft, selfId: string): { parentTaskId: string | null; depth: TaskDepth } => {
+        const rawParentTitle = d.parentTitle?.trim().toLowerCase();
+        if (!rawParentTitle) {
+          depthById.set(selfId, 0);
+          return { parentTaskId: null, depth: 0 };
+        }
+        const parentId = titleToId.get(rawParentTitle);
+        if (!parentId || parentId === selfId) {
+          depthById.set(selfId, 0);
+          return { parentTaskId: null, depth: 0 };
+        }
+        const parentDepth = depthById.get(parentId) ?? 0;
+        if (parentDepth >= MAX_TASK_DEPTH) {
+          depthById.set(selfId, 0);
+          return { parentTaskId: null, depth: 0 };
+        }
+        const depth = (parentDepth + 1) as TaskDepth;
+        depthById.set(selfId, depth);
+        return { parentTaskId: parentId, depth };
+      };
+
+      const resolvedHierarchies = drafts.map((d, idx) => resolveParent(d, preparedIds[idx]));
 
       const resolveDeps = (d: AiProjectTaskDraft, selfId: string): string[] => {
         const ids: string[] = [];
@@ -2310,6 +2462,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         const created: ProjectTask[] = drafts.map((d, idx) => {
           const assignee = d.assigneeMemberId ? members.find((m) => m.id === d.assigneeMemberId) : null;
           const selfId = preparedIds[idx];
+          const hierarchy = resolvedHierarchies[idx];
           return {
             id: selfId,
             projectId,
@@ -2321,6 +2474,8 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
             priority: d.priority,
             dueDate: d.dueDate ?? null,
             dependsOnTaskIds: resolveDeps(d, selfId),
+            parentTaskId: hierarchy.parentTaskId,
+            depth: hierarchy.depth,
             assigneeMemberId: assignee?.id ?? d.assigneeMemberId ?? null,
             assigneeName: assignee?.name ?? d.assigneeName ?? null,
             assigneeLinkedUserId: assignee?.linkedUserId ?? null,
@@ -2341,6 +2496,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         drafts.forEach((d, idx) => {
           const assignee = d.assigneeMemberId ? members.find((m) => m.id === d.assigneeMemberId) : null;
           const taskId = preparedIds[idx];
+          const hierarchy = resolvedHierarchies[idx];
           const cleanDueDate =
             d.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(d.dueDate.trim()) ? d.dueDate.trim().slice(0, 20) : null;
           batch.set(doc(db, 'projects', projectId, 'tasks', taskId), {
@@ -2353,6 +2509,8 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
             priority: d.priority,
             dueDate: cleanDueDate,
             dependsOnTaskIds: resolveDeps(d, taskId),
+            parentTaskId: hierarchy.parentTaskId,
+            depth: hierarchy.depth,
             assigneeMemberId: assignee?.id ?? d.assigneeMemberId ?? null,
             assigneeName: assignee?.name ?? d.assigneeName ?? null,
             assigneeLinkedUserId: assignee?.linkedUserId ?? null,
@@ -2590,21 +2748,35 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const tasks = projectTasksByProject[projectId] ?? [];
+      const descendantIds = collectDescendantTaskIds(taskId, tasks);
+      const idsToDelete = new Set([taskId, ...descendantIds]);
+
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
-          [projectId]: (prev[projectId] ?? []).filter((t) => t.id !== taskId),
+          [projectId]: (prev[projectId] ?? [])
+            .filter((t) => !idsToDelete.has(t.id))
+            .map((t) =>
+              t.dependsOnTaskIds?.some((depId) => idsToDelete.has(depId))
+                ? { ...t, dependsOnTaskIds: t.dependsOnTaskIds.filter((depId) => !idsToDelete.has(depId)) }
+                : t,
+            ),
         }));
         return;
       }
 
       try {
-        await deleteDoc(doc(db, 'projects', projectId, 'tasks', taskId));
+        const batch = writeBatch(db);
+        idsToDelete.forEach((id) => {
+          batch.delete(doc(db, 'projects', projectId, 'tasks', id));
+        });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `projects/${projectId}/tasks/${taskId}`);
       }
     },
-    [currentUser, mode, projects],
+    [currentUser, mode, projectTasksByProject, projects],
   );
 
   const sendProjectMessage = useCallback(

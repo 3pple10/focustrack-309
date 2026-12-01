@@ -2,6 +2,7 @@ export type TaskPriority = 'high' | 'medium' | 'low';
 export type PersonalTaskStatus = 'active' | 'done';
 export type PersonalTaskSource = 'organizer' | 'quick_capture' | 'manual';
 export type ProjectTaskStatus = 'todo' | 'submitted' | 'done';
+export type TaskDepth = 0 | 1 | 2;
 export type WorkloadStatus = 'free' | 'medium' | 'busy';
 export type SpeechLanguage = 'en-US' | 'bn-BD' | 'hi-IN';
 
@@ -143,6 +144,8 @@ export interface ProjectTask {
   priority: TaskPriority;
   dueDate?: string | null;
   dependsOnTaskIds?: string[];
+  parentTaskId?: string | null;
+  depth?: TaskDepth;
   assigneeMemberId?: string | null;
   assigneeName?: string | null;
   assigneeLinkedUserId?: string | null;
@@ -154,6 +157,17 @@ export interface ProjectTask {
   acceptedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface InitialProjectTaskDraft {
+  tempId: string;
+  parentTempId: string | null;
+  depth: TaskDepth;
+  title: string;
+  description: string;
+  roleTag?: string;
+  priority: TaskPriority;
+  dueDate?: string | null;
 }
 
 export type ProjectInviteStatus = 'pending' | 'accepted' | 'declined';
@@ -205,6 +219,8 @@ export interface AiProjectTaskDraft {
   priority: TaskPriority;
   dueDate?: string | null;
   dependsOnTitles?: string[];
+  parentTitle?: string | null;
+  depth?: TaskDepth;
   assigneeMemberId: string | null;
   assigneeName: string | null;
   assigneeWorkloadPct: number;

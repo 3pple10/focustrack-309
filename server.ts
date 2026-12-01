@@ -13,6 +13,7 @@ import {
 import type {
   AiOrganizedTaskDraft,
   AiProjectTaskDraft,
+  TaskDepth,
   TaskPriority,
   WorkloadStatus,
 } from './src/types/trackflow.ts';
@@ -394,8 +395,9 @@ async function startServer() {
         '3. Sequence work using GTD logic: put foundational/no-dependency tasks first with earlier dueDate (starting from today), and put dependent follow-up tasks later with dependsOnTitles referencing the exact prerequisite task title(s) from this plan or existingTasks.',
         '4. Set dueDate in "YYYY-MM-DD" format relative to today (e.g., 1 to 10 days out depending on sequence), or "" if not applicable.',
         '5. If the user asks a general question about the project without requesting new tasks, return proposedTasks=[] and answer clearly in assistantMessage.',
-        '6. Reply in the EXACT language the user used.',
-        '7. Always choose assigneeMemberId strictly from the provided Project Members list (or "" if no members exist).',
+        '6. When breaking down structured deliverables (e.g., a Report with Title/Description/Sections), you MAY structure a 3-level hierarchy: depth=0 (Main Task, parentTitle=""), depth=1 (Subtask of a depth-0 task, parentTitle=<exact title of depth-0 parent>), and depth=2 (Sub-subtask of a depth-1 subtask, parentTitle=<exact title of depth-1 parent>). STRICTLY NEVER exceed depth=2.',
+        '7. Reply in the EXACT language the user used.',
+        '8. Always choose assigneeMemberId strictly from the provided Project Members list (or "" if no members exist).',
       ].join('\n');
 
       const prompt = [
@@ -430,6 +432,8 @@ async function startServer() {
                       type: Type.ARRAY,
                       items: { type: Type.STRING },
                     },
+                    parentTitle: { type: Type.STRING },
+                    depth: { type: Type.INTEGER },
                     assigneeMemberId: { type: Type.STRING },
                     reason: { type: Type.STRING },
                   },
@@ -440,6 +444,8 @@ async function startServer() {
                     'priority',
                     'dueDate',
                     'dependsOnTitles',
+                    'parentTitle',
+                    'depth',
                     'assigneeMemberId',
                     'reason',
                   ],
@@ -457,7 +463,17 @@ async function startServer() {
       }>(response.text, {});
 
       const pendingAssignmentsCount: Record<string, number> = {};
-      const proposedTasks: AiProjectTaskDraft[] = (Array.isArray(parsed.proposedTasks) ? parsed.proposedTasks : [])
+      const depthByTitle = new Map<string, TaskDepth>();
+      for (const et of existingTasks) {
+        if (et && typeof et === 'object' && 'title' in et) {
+          const t = String((et as { title?: unknown }).title ?? '').trim().toLowerCase();
+          const rawD = Number((et as { depth?: unknown }).depth ?? 0);
+          if (t) depthByTitle.set(t, rawD === 2 ? 2 : rawD === 1 ? 1 : 0);
+        }
+      }
+
+      const rawProposed = Array.isArray(parsed.proposedTasks) ? parsed.proposedTasks : [];
+      const proposedTasks: AiProjectTaskDraft[] = rawProposed
         .map((item, idx): AiProjectTaskDraft | null => {
           const title = String(item.title ?? '').trim().slice(0, 240);
           if (!title) return null;
@@ -490,6 +506,25 @@ async function startServer() {
             ? item.dependsOnTitles.map((d) => String(d).trim()).filter(Boolean).slice(0, 5)
             : [];
 
+          let rawParentTitle = typeof item.parentTitle === 'string' ? item.parentTitle.trim().slice(0, 240) : '';
+          if (rawParentTitle.toLowerCase() === title.toLowerCase()) rawParentTitle = '';
+          let depth: TaskDepth = 0;
+          if (rawParentTitle) {
+            const parentDepth = depthByTitle.get(rawParentTitle.toLowerCase());
+            if (parentDepth === undefined) {
+              // Parent is unknown or ordered later; promote cleanly to depth 0 if missing
+              rawParentTitle = '';
+              depth = 0;
+            } else if (parentDepth >= 2) {
+              // Strict Level 2 cap: cannot attach under a Level 2 task
+              rawParentTitle = '';
+              depth = 0;
+            } else {
+              depth = (parentDepth + 1) as TaskDepth;
+            }
+          }
+          depthByTitle.set(title.toLowerCase(), depth);
+
           return {
             id: `draft_prj_${Date.now()}_${idx}`,
             title,
@@ -498,6 +533,8 @@ async function startServer() {
             priority: normalizePriority(item.priority),
             dueDate: validDueDate,
             dependsOnTitles,
+            parentTitle: rawParentTitle || null,
+            depth,
             assigneeMemberId: chosen?.memberId ?? null,
             assigneeName: chosen?.name ?? null,
             assigneeWorkloadPct: workloadPct,

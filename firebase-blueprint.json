@@ -168,6 +168,8 @@
         "priority": { "type": "string", "enum": ["high", "medium", "low"] },
         "dueDate": { "type": "string", "maxLength": 20 },
         "dependsOnTaskIds": { "type": "array" },
+        "parentTaskId": { "type": "string", "maxLength": 128 },
+        "depth": { "type": "integer", "minimum": 0, "maximum": 2 },
         "assigneeMemberId": { "type": "string", "maxLength": 128 },
         "assigneeName": { "type": "string", "maxLength": 100 },
         "assigneeLinkedUserId": { "type": "string", "maxLength": 128 },

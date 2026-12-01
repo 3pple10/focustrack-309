@@ -223,7 +223,7 @@ service cloud.firestore {
       return data.keys().hasAll(['projectId', 'adminId', 'memberIds', 'title', 'description', 'priority', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'projectId', 'adminId', 'memberIds', 'title', 'description', 'roleTag', 'priority',
-          'dueDate', 'dependsOnTaskIds',
+          'dueDate', 'dependsOnTaskIds', 'parentTaskId', 'depth',
           'assigneeMemberId', 'assigneeName', 'assigneeLinkedUserId',
           'status', 'submittedById', 'submittedByName', 'submittedAt', 'acceptedById', 'acceptedAt',
           'createdAt', 'updatedAt'
@@ -237,6 +237,13 @@ service cloud.firestore {
         data.priority in ['high', 'medium', 'low'] &&
         (!('dueDate' in data) || isOptionalNullableString(data.dueDate, 20)) &&
         (!('dependsOnTaskIds' in data) || isBoundedStringArray(data.dependsOnTaskIds, 10)) &&
+        (!('parentTaskId' in data) || isOptionalNullableString(data.parentTaskId, 128)) &&
+        (!('depth' in data) || (data.depth is int && data.depth >= 0 && data.depth <= 2)) &&
+        (
+          (!('depth' in data) && (!('parentTaskId' in data) || data.parentTaskId == null)) ||
+          ('depth' in data && data.depth == 0 && (!('parentTaskId' in data) || data.parentTaskId == null)) ||
+          ('depth' in data && data.depth in [1, 2] && 'parentTaskId' in data && isValidId(data.parentTaskId))
+        ) &&
         (!('assigneeMemberId' in data) || isOptionalNullableString(data.assigneeMemberId, 128)) &&
         (!('assigneeName' in data) || isOptionalNullableString(data.assigneeName, 100)) &&
         (!('assigneeLinkedUserId' in data) || isOptionalNullableString(data.assigneeLinkedUserId, 128)) &&
@@ -248,6 +255,23 @@ service cloud.firestore {
         (!('acceptedAt' in data) || isOptionalNullableString(data.acceptedAt, 40)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidParentTaskOnCreate(projectId, taskId, data) {
+      return !('parentTaskId' in data) || data.parentTaskId == null || (
+        data.parentTaskId != taskId && (
+          (
+            exists(/databases/$(database)/documents/projects/$(projectId)/tasks/$(data.parentTaskId)) &&
+            get(/databases/$(database)/documents/projects/$(projectId)/tasks/$(data.parentTaskId)).data.get('depth', 0) < 2 &&
+            data.depth == get(/databases/$(database)/documents/projects/$(projectId)/tasks/$(data.parentTaskId)).data.get('depth', 0) + 1
+          ) || (
+            !exists(/databases/$(database)/documents/projects/$(projectId)/tasks/$(data.parentTaskId)) &&
+            existsAfter(/databases/$(database)/documents/projects/$(projectId)/tasks/$(data.parentTaskId)) &&
+            getAfter(/databases/$(database)/documents/projects/$(projectId)/tasks/$(data.parentTaskId)).data.get('depth', 0) < 2 &&
+            data.depth == getAfter(/databases/$(database)/documents/projects/$(projectId)/tasks/$(data.parentTaskId)).data.get('depth', 0) + 1
+          )
+        )
+      );
     }
 
     function hasProjectInvite(projectId, uid) {
@@ -561,6 +585,7 @@ service cloud.firestore {
         allow create: if isVerifiedUser() &&
           isValidId(projectId) && isValidId(taskId) &&
           isValidProjectTaskDoc(incoming()) &&
+          isValidParentTaskOnCreate(projectId, taskId, incoming()) &&
           incoming().projectId == projectId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   Clock,
+  CornerDownRight,
   FolderKanban,
   MailCheck,
   Plus,
@@ -19,13 +20,17 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input, Textarea } from '../components/ui/Input';
 import { cn } from '../components/ui/cn';
 import { useTrackFlow } from '../context/TrackFlowContext';
-import type { WorkloadStatus } from '../types/trackflow';
+import type { InitialProjectTaskDraft, TaskDepth, TaskPriority, WorkloadStatus } from '../types/trackflow';
 import { getWorkloadLabel } from '../utils/workload';
 
 function workloadColorClass(status: WorkloadStatus): string {
   if (status === 'free') return 'text-emerald-600 dark:text-emerald-400';
   if (status === 'medium') return 'text-amber-600 dark:text-amber-400';
   return 'text-red-600 dark:text-red-400';
+}
+
+function makeTempId(): string {
+  return `tmp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export function ProjectsPage() {
@@ -49,6 +54,7 @@ export function ProjectsPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>([]);
+  const [initialTasks, setInitialTasks] = useState<InitialProjectTaskDraft[]>([]);
   const [isCreating, setIsCreating] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
@@ -58,15 +64,72 @@ export function ProjectsPage() {
     );
   };
 
+  const addDraftRow = (parentTempId: string | null, depth: TaskDepth) => {
+    if (depth > 2) return;
+    setInitialTasks((prev) => [
+      ...prev,
+      {
+        tempId: makeTempId(),
+        parentTempId,
+        depth,
+        title: '',
+        description: '',
+        priority: 'medium',
+        dueDate: null,
+      },
+    ]);
+  };
+
+  const updateDraftRow = (
+    tempId: string,
+    patch: Partial<Pick<InitialProjectTaskDraft, 'title' | 'priority' | 'dueDate'>>,
+  ) => {
+    setInitialTasks((prev) =>
+      prev.map((item) => (item.tempId === tempId ? { ...item, ...patch } : item)),
+    );
+  };
+
+  const removeDraftRowCascade = (targetTempId: string) => {
+    setInitialTasks((prev) => {
+      const toRemove = new Set<string>([targetTempId]);
+      let added = true;
+      while (added) {
+        added = false;
+        for (const item of prev) {
+          if (item.parentTempId && toRemove.has(item.parentTempId) && !toRemove.has(item.tempId)) {
+            toRemove.add(item.tempId);
+            added = true;
+          }
+        }
+      }
+      return prev.filter((item) => !toRemove.has(item.tempId));
+    });
+  };
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+
+    // Keep only valid non-empty tasks whose parent chain (if any) is also non-empty
+    const validIds = new Set<string>();
+    const l0Valid = initialTasks.filter((t) => t.depth === 0 && t.title.trim().length > 0);
+    l0Valid.forEach((t) => validIds.add(t.tempId));
+    const l1Valid = initialTasks.filter(
+      (t) => t.depth === 1 && t.title.trim().length > 0 && t.parentTempId && validIds.has(t.parentTempId),
+    );
+    l1Valid.forEach((t) => validIds.add(t.tempId));
+    const l2Valid = initialTasks.filter(
+      (t) => t.depth === 2 && t.title.trim().length > 0 && t.parentTempId && validIds.has(t.parentTempId),
+    );
+    const cleanedInitialTasks = [...l0Valid, ...l1Valid, ...l2Valid];
+
     setIsCreating(true);
     try {
       const newId = await createProject({
         name: name.trim(),
         description: description.trim(),
         initialNetworkMemberIds: selectedPersonIds,
+        initialTasks: cleanedInitialTasks,
       });
       if (newId) {
         toast.success(
@@ -77,6 +140,7 @@ export function ProjectsPage() {
         setName('');
         setDescription('');
         setSelectedPersonIds([]);
+        setInitialTasks([]);
         setCreateOpen(false);
         navigate(`/projects/${newId}`);
       }
@@ -93,6 +157,8 @@ export function ProjectsPage() {
     toast.success('Project deleted.');
     setDeleteTargetId(null);
   };
+
+  const rootDrafts = initialTasks.filter((t) => t.depth === 0 && !t.parentTempId);
 
   return (
     <div className="space-y-6">
@@ -294,11 +360,11 @@ export function ProjectsPage() {
 
       {/* Create Project Dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Create Collaborative Project</DialogTitle>
             <DialogDescription>
-              You will be the project Admin. Select teammates from your Network to send project invitations (they join immediately once they accept).
+              You will be the project Admin. Invite teammates from your Network and optionally structure tasks up to Level 2 (Task → Subtask → Sub-subtask).
             </DialogDescription>
           </DialogHeader>
 
@@ -312,7 +378,7 @@ export function ProjectsPage() {
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. E-Commerce Website"
+                placeholder="e.g. Assessor Report Portal"
               />
             </div>
 
@@ -329,12 +395,201 @@ export function ProjectsPage() {
               />
             </div>
 
+            {/* Optional 0 -> 1 -> 2 Initial Task Structure */}
+            <div className="space-y-2.5 rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/50 dark:bg-slate-950/40">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Initial Tasks &amp; Subtasks (optional · Level 0 to 2)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Build Task (L0) → Subtask (L1) → Sub-subtask (L2). No deeper levels beyond L2.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => addDraftRow(null, 0)}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Task
+                </Button>
+              </div>
+
+              {rootDrafts.length > 0 && (
+                <div className="space-y-2.5">
+                  {rootDrafts.map((root, rootIdx) => {
+                    const level1Kids = initialTasks.filter(
+                      (t) => t.depth === 1 && t.parentTempId === root.tempId,
+                    );
+                    return (
+                      <div
+                        key={root.tempId}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
+                            Task {rootIdx + 1}
+                          </span>
+                          <Input
+                            value={root.title}
+                            onChange={(e) => updateDraftRow(root.tempId, { title: e.target.value })}
+                            placeholder="Main task title (e.g. Assessor Report)"
+                            aria-label={`Level 0 task ${rootIdx + 1} title`}
+                            className="h-8 text-xs flex-1 min-w-[160px]"
+                          />
+                          <select
+                            aria-label={`Level 0 task ${rootIdx + 1} priority`}
+                            value={root.priority}
+                            onChange={(e) =>
+                              updateDraftRow(root.tempId, { priority: e.target.value as TaskPriority })
+                            }
+                            className="h-8 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-2 text-xs"
+                          >
+                            <option value="high">High</option>
+                            <option value="medium">Medium</option>
+                            <option value="low">Low</option>
+                          </select>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => addDraftRow(root.tempId, 1)}
+                            className="h-8 px-2 text-xs"
+                          >
+                            <Plus className="h-3 w-3" />
+                            Subtask
+                          </Button>
+                          <button
+                            type="button"
+                            aria-label={`Remove task ${root.title || rootIdx + 1}`}
+                            onClick={() => removeDraftRowCascade(root.tempId)}
+                            className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        {/* Level 1 Subtasks */}
+                        {level1Kids.length > 0 && (
+                          <div className="ml-4 border-l-2 border-indigo-200 dark:border-indigo-900/60 pl-3 space-y-2">
+                            {level1Kids.map((sub, subIdx) => {
+                              const level2Kids = initialTasks.filter(
+                                (t) => t.depth === 2 && t.parentTempId === sub.tempId,
+                              );
+                              return (
+                                <div key={sub.tempId} className="space-y-2">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <CornerDownRight className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                                      Subtask
+                                    </span>
+                                    <Input
+                                      value={sub.title}
+                                      onChange={(e) =>
+                                        updateDraftRow(sub.tempId, { title: e.target.value })
+                                      }
+                                      placeholder="Subtask title (e.g. Description)"
+                                      aria-label={`Level 1 subtask ${subIdx + 1} title`}
+                                      className="h-8 text-xs flex-1 min-w-[140px]"
+                                    />
+                                    <select
+                                      aria-label={`Level 1 subtask ${subIdx + 1} priority`}
+                                      value={sub.priority}
+                                      onChange={(e) =>
+                                        updateDraftRow(sub.tempId, {
+                                          priority: e.target.value as TaskPriority,
+                                        })
+                                      }
+                                      className="h-8 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-2 text-xs"
+                                    >
+                                      <option value="high">High</option>
+                                      <option value="medium">Medium</option>
+                                      <option value="low">Low</option>
+                                    </select>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => addDraftRow(sub.tempId, 2)}
+                                      className="h-8 px-2 text-xs"
+                                    >
+                                      <Plus className="h-3 w-3" />
+                                      Sub-subtask
+                                    </Button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove subtask ${sub.title || subIdx + 1}`}
+                                      onClick={() => removeDraftRowCascade(sub.tempId)}
+                                      className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+
+                                  {/* Level 2 Sub-subtasks (Strict Max Depth: NO add child button) */}
+                                  {level2Kids.length > 0 && (
+                                    <div className="ml-5 border-l-2 border-slate-200 dark:border-slate-700 pl-3 space-y-1.5">
+                                      {level2Kids.map((sub2, sub2Idx) => (
+                                        <div key={sub2.tempId} className="flex flex-wrap items-center gap-2">
+                                          <CornerDownRight className="h-3 w-3 text-slate-400 shrink-0" />
+                                          <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                                            Sub-subtask
+                                          </span>
+                                          <Input
+                                            value={sub2.title}
+                                            onChange={(e) =>
+                                              updateDraftRow(sub2.tempId, { title: e.target.value })
+                                            }
+                                            placeholder="Sub-subtask title (e.g. Section 1)"
+                                            aria-label={`Level 2 sub-subtask ${sub2Idx + 1} title`}
+                                            className="h-8 text-xs flex-1 min-w-[140px]"
+                                          />
+                                          <select
+                                            aria-label={`Level 2 sub-subtask ${sub2Idx + 1} priority`}
+                                            value={sub2.priority}
+                                            onChange={(e) =>
+                                              updateDraftRow(sub2.tempId, {
+                                                priority: e.target.value as TaskPriority,
+                                              })
+                                            }
+                                            className="h-8 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-2 text-xs"
+                                          >
+                                            <option value="high">High</option>
+                                            <option value="medium">Medium</option>
+                                            <option value="low">Low</option>
+                                          </select>
+                                          <button
+                                            type="button"
+                                            aria-label={`Remove sub-subtask ${sub2.title || sub2Idx + 1}`}
+                                            onClick={() => removeDraftRowCascade(sub2.tempId)}
+                                            className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                          </button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {networkWorkloads.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   Send Invitations from Network ({selectedPersonIds.length} selected)
                 </p>
-                <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
                   {networkWorkloads.map((person) => {
                     const checked = selectedPersonIds.includes(person.personId);
                     return (

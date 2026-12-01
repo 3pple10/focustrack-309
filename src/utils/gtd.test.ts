@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import type { ProjectTask } from '../types/trackflow';
 import {
   analyzeProjectTasksGTD,
+  canAddChildTask,
+  collectDescendantTaskIds,
   computeDueDateFromDays,
+  getChildLevelLabel,
   getDueDateUrgency,
   getNextActionForMember,
+  getTaskDepth,
 } from './gtd';
 
 function makeTask(overrides: Partial<ProjectTask> & { id: string; title: string }): ProjectTask {
@@ -127,4 +131,110 @@ test('computeDueDateFromDays and getDueDateUrgency compute day limits accurately
   assert.equal(getDueDateUrgency('2026-11-29', base)?.label, 'Due today');
   assert.equal(getDueDateUrgency('2026-11-30', base)?.label, 'Due tomorrow');
   assert.equal(getDueDateUrgency('2026-12-02', base)?.label, '3d left');
+});
+
+test('0->1->2 subtask depth cap, hierarchical GTD grouping, bottom-up unblocking, and cascade descendants', () => {
+  const root = makeTask({
+    id: 'l0_report',
+    title: 'Assessor Report',
+    depth: 0,
+    parentTaskId: null,
+    priority: 'high',
+    assigneeLinkedUserId: 'user_1',
+  });
+  const subTitle = makeTask({
+    id: 'l1_title',
+    title: 'Report Title',
+    depth: 1,
+    parentTaskId: 'l0_report',
+    priority: 'medium',
+    status: 'done',
+    assigneeLinkedUserId: 'user_1',
+  });
+  const subDesc = makeTask({
+    id: 'l1_desc',
+    title: 'Description',
+    depth: 1,
+    parentTaskId: 'l0_report',
+    priority: 'high',
+    assigneeLinkedUserId: 'user_1',
+  });
+  const sec1 = makeTask({
+    id: 'l2_sec1',
+    title: 'Section 1: Overview',
+    depth: 2,
+    parentTaskId: 'l1_desc',
+    priority: 'high',
+    assigneeLinkedUserId: 'user_1',
+  });
+  const sec2 = makeTask({
+    id: 'l2_sec2',
+    title: 'Section 2: Findings',
+    depth: 2,
+    parentTaskId: 'l1_desc',
+    priority: 'low',
+    assigneeLinkedUserId: 'user_1',
+  });
+  const unrelatedLow = makeTask({
+    id: 'l0_other',
+    title: 'Archive notes',
+    depth: 0,
+    parentTaskId: null,
+    priority: 'low',
+    assigneeLinkedUserId: 'user_1',
+  });
+
+  // Strict max-depth 2 check
+  assert.equal(getTaskDepth(root), 0);
+  assert.equal(getTaskDepth(subDesc), 1);
+  assert.equal(getTaskDepth(sec1), 2);
+  assert.equal(canAddChildTask(root), true);
+  assert.equal(canAddChildTask(subDesc), true);
+  assert.equal(canAddChildTask(sec1), false);
+  assert.equal(getChildLevelLabel(0), 'Subtask');
+  assert.equal(getChildLevelLabel(1), 'Sub-subtask');
+  assert.equal(getChildLevelLabel(2), null);
+
+  // Cascade descendant lookup collects L1 + L2
+  assert.deepEqual(
+    collectDescendantTaskIds('l0_report', [root, subTitle, subDesc, sec1, sec2, unrelatedLow]).sort(),
+    ['l1_desc', 'l1_title', 'l2_sec1', 'l2_sec2'],
+  );
+
+  // Tree sort keeps L0 -> L1 -> L2 grouped together, blocks parents with incomplete children, and picks L2 Next Action
+  const initial = analyzeProjectTasksGTD([unrelatedLow, sec2, subDesc, root, sec1, subTitle], {
+    viewerUserId: 'user_1',
+    viewerIsAdmin: false,
+  });
+
+  assert.deepEqual(
+    initial.sortedTasks.map((t) => t.id),
+    ['l0_report', 'l1_desc', 'l2_sec1', 'l2_sec2', 'l1_title', 'l0_other'],
+  );
+  assert.equal(initial.metaById.l0_report.isBlocked, true);
+  assert.equal(initial.metaById.l0_report.incompleteChildrenCount, 1);
+  assert.equal(initial.metaById.l1_desc.isBlocked, true);
+  assert.equal(initial.metaById.l1_desc.incompleteChildrenCount, 2);
+  assert.equal(initial.metaById.l2_sec1.isReadyNextAction, true);
+  assert.deepEqual(initial.metaById.l2_sec1.parentChainTitles, ['Assessor Report', 'Description']);
+  assert.equal(
+    getNextActionForMember(initial.sortedTasks, initial.metaById, 'user_1')?.id,
+    'l2_sec1',
+  );
+
+  // Once both L2 sub-subtasks are done, L1 Description unblocks automatically
+  const afterSecDone = analyzeProjectTasksGTD(
+    [
+      root,
+      subTitle,
+      subDesc,
+      { ...sec1, status: 'done' },
+      { ...sec2, status: 'done' },
+      unrelatedLow,
+    ],
+    { viewerUserId: 'user_1', viewerIsAdmin: false },
+  );
+  assert.equal(afterSecDone.metaById.l1_desc.isBlocked, false);
+  assert.equal(afterSecDone.metaById.l1_desc.isReadyNextAction, true);
+  assert.equal(afterSecDone.metaById.l0_report.isBlocked, true);
 });

@@ -1,4 +1,6 @@
-import type { ProjectTask, TaskPriority } from '../types/trackflow';
+import type { ProjectTask, TaskDepth, TaskPriority } from '../types/trackflow';
+
+export const MAX_TASK_DEPTH: TaskDepth = 2;
 
 export interface DueDateUrgency {
   label: string;
@@ -9,6 +11,14 @@ export interface DueDateUrgency {
 
 export interface GtdTaskMeta {
   taskId: string;
+  depth: TaskDepth;
+  parentTaskId: string | null;
+  parentChainTitles: string[];
+  childrenCount: number;
+  childrenDoneCount: number;
+  incompleteChildrenCount: number;
+  hasIncompleteChildren: boolean;
+  canHaveChildren: boolean;
   isBlocked: boolean;
   isReadyNextAction: boolean;
   blockingTaskIds: string[];
@@ -23,6 +33,68 @@ const PRIORITY_GTD_SCORE: Record<TaskPriority, number> = {
   medium: 200,
   low: 100,
 };
+
+export function normalizeTaskDepth(rawDepth: unknown, hasParent: boolean): TaskDepth {
+  if (!hasParent) return 0;
+  if (rawDepth === 2) return 2;
+  return 1;
+}
+
+export function getTaskDepth(
+  task: Pick<ProjectTask, 'depth' | 'parentTaskId'>,
+  taskById?: Map<string, Pick<ProjectTask, 'id' | 'depth' | 'parentTaskId'>>,
+  visited = new Set<string>(),
+): TaskDepth {
+  const parentId = task.parentTaskId ?? null;
+  if (!parentId) return 0;
+  if (task.depth === 1 || task.depth === 2) return task.depth;
+  if (taskById && taskById.has(parentId) && !visited.has(parentId)) {
+    visited.add(parentId);
+    const parent = taskById.get(parentId)!;
+    const parentDepth = getTaskDepth(parent, taskById, visited);
+    return (parentDepth >= 1 ? 2 : 1) as TaskDepth;
+  }
+  return 1;
+}
+
+export function canAddChildTask(
+  task: Pick<ProjectTask, 'depth' | 'parentTaskId'>,
+  taskById?: Map<string, Pick<ProjectTask, 'id' | 'depth' | 'parentTaskId'>>,
+): boolean {
+  return getTaskDepth(task, taskById) < MAX_TASK_DEPTH;
+}
+
+export function getChildLevelLabel(parentDepth: TaskDepth): 'Subtask' | 'Sub-subtask' | null {
+  if (parentDepth === 0) return 'Subtask';
+  if (parentDepth === 1) return 'Sub-subtask';
+  return null;
+}
+
+export function collectDescendantTaskIds(
+  rootId: string,
+  tasks: Array<Pick<ProjectTask, 'id' | 'parentTaskId'>>,
+): string[] {
+  const childrenMap = new Map<string, string[]>();
+  for (const t of tasks) {
+    if (!t.parentTaskId) continue;
+    const list = childrenMap.get(t.parentTaskId) ?? [];
+    list.push(t.id);
+    childrenMap.set(t.parentTaskId, list);
+  }
+  const result: string[] = [];
+  const visited = new Set<string>([rootId]);
+  const queue = [...(childrenMap.get(rootId) ?? [])];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    result.push(curr);
+    for (const nextId of childrenMap.get(curr) ?? []) {
+      if (!visited.has(nextId)) queue.push(nextId);
+    }
+  }
+  return result;
+}
 
 export function computeDueDateFromDays(daysFromNow: number, baseDate = new Date()): string {
   const safeDays = Math.max(0, Math.min(365, Math.round(daysFromNow)));
@@ -103,6 +175,33 @@ export function analyzeProjectTasksGTD(
     taskById.set(t.id, t);
   }
 
+  // Group direct children under valid parents (cycle-safe)
+  const childrenByParent = new Map<string, ProjectTask[]>();
+  const validParentById = new Map<string, string | null>();
+  for (const t of tasks) {
+    const pid = t.parentTaskId && t.parentTaskId !== t.id && taskById.has(t.parentTaskId) ? t.parentTaskId : null;
+    validParentById.set(t.id, pid);
+    if (pid) {
+      const list = childrenByParent.get(pid) ?? [];
+      list.push(t);
+      childrenByParent.set(pid, list);
+    }
+  }
+
+  const getParentChainTitles = (taskId: string): string[] => {
+    const chain: string[] = [];
+    const seen = new Set<string>([taskId]);
+    let currParentId = validParentById.get(taskId) ?? null;
+    while (currParentId && !seen.has(currParentId) && chain.length < MAX_TASK_DEPTH) {
+      seen.add(currParentId);
+      const parent = taskById.get(currParentId);
+      if (!parent) break;
+      chain.unshift(parent.title);
+      currParentId = validParentById.get(currParentId) ?? null;
+    }
+    return chain;
+  };
+
   // Build reverse dependency map (prerequisite -> dependent incomplete tasks)
   const directDependents = new Map<string, string[]>();
   for (const t of tasks) {
@@ -134,11 +233,20 @@ export function analyzeProjectTasksGTD(
   const metaById: Record<string, GtdTaskMeta> = {};
 
   for (const t of tasks) {
+    const parentTaskId = validParentById.get(t.id) ?? null;
+    const depth = getTaskDepth({ depth: t.depth, parentTaskId }, taskById);
+    const parentChainTitles = getParentChainTitles(t.id);
+    const directChildren = childrenByParent.get(t.id) ?? [];
+    const childrenCount = directChildren.length;
+    const childrenDoneCount = directChildren.filter((c) => c.status === 'done').length;
+    const incompleteChildrenCount = childrenCount - childrenDoneCount;
+    const hasIncompleteChildren = incompleteChildrenCount > 0;
+
     const blockingTasks = (t.dependsOnTaskIds ?? [])
       .map((depId) => taskById.get(depId))
       .filter((dep): dep is ProjectTask => Boolean(dep && dep.id !== t.id && dep.status !== 'done'));
 
-    const isBlocked = t.status !== 'done' && blockingTasks.length > 0;
+    const isBlocked = t.status !== 'done' && (blockingTasks.length > 0 || hasIncompleteChildren);
     const isReadyNextAction = t.status === 'todo' && !isBlocked;
     const unblocksCount = t.status !== 'done' ? countTransitiveUnblocked(t.id) : 0;
     const dueInfo = t.status !== 'done' ? getDueDateUrgency(t.dueDate, now) : null;
@@ -150,6 +258,14 @@ export function analyzeProjectTasksGTD(
 
     metaById[t.id] = {
       taskId: t.id,
+      depth,
+      parentTaskId,
+      parentChainTitles,
+      childrenCount,
+      childrenDoneCount,
+      incompleteChildrenCount,
+      hasIncompleteChildren,
+      canHaveChildren: depth < MAX_TASK_DEPTH,
       isBlocked,
       isReadyNextAction,
       blockingTaskIds: blockingTasks.map((b) => b.id),
@@ -174,16 +290,38 @@ export function analyzeProjectTasksGTD(
     return 2;
   };
 
-  const sortedTasks = [...tasks].sort((a, b) => {
-    const bucketDiff = getBucket(a) - getBucket(b);
-    if (bucketDiff !== 0) return bucketDiff;
+  // Compute effective subtree bucket & score so L0/L1 parent groups surface alongside their most urgent active child
+  const subtreeStatsCache = new Map<string, { minBucket: number; maxScore: number }>();
+  const getSubtreeStats = (taskId: string, trail = new Set<string>()): { minBucket: number; maxScore: number } => {
+    const cached = subtreeStatsCache.get(taskId);
+    if (cached) return cached;
+    const node = taskById.get(taskId);
+    if (!node || trail.has(taskId)) return { minBucket: 3, maxScore: 0 };
+    trail.add(taskId);
 
-    const metaA = metaById[a.id];
-    const metaB = metaById[b.id];
+    let minBucket = getBucket(node);
+    let maxScore = metaById[taskId]?.gtdScore ?? 0;
 
-    // Inside Ready / Blocked buckets, higher GTD score (importance + unblocking teammates + urgency) comes first
-    if (metaA && metaB && metaA.gtdScore !== metaB.gtdScore) {
-      return metaB.gtdScore - metaA.gtdScore;
+    for (const child of childrenByParent.get(taskId) ?? []) {
+      const childStats = getSubtreeStats(child.id, trail);
+      if (childStats.minBucket < minBucket) minBucket = childStats.minBucket;
+      if (childStats.maxScore > maxScore) maxScore = childStats.maxScore;
+    }
+
+    const res = { minBucket, maxScore };
+    subtreeStatsCache.set(taskId, res);
+    return res;
+  };
+
+  const compareSiblingSubtrees = (a: ProjectTask, b: ProjectTask): number => {
+    const statsA = getSubtreeStats(a.id);
+    const statsB = getSubtreeStats(b.id);
+    if (statsA.minBucket !== statsB.minBucket) {
+      return statsA.minBucket - statsB.minBucket;
+    }
+
+    if (statsA.maxScore !== statsB.maxScore) {
+      return statsB.maxScore - statsA.maxScore;
     }
 
     // For normal members in Ready bucket, slight tie-break boost for tasks directly assigned to them
@@ -194,7 +332,28 @@ export function analyzeProjectTasksGTD(
     }
 
     return a.createdAt.localeCompare(b.createdAt);
-  });
+  };
+
+  const roots = tasks.filter((t) => !validParentById.get(t.id)).sort(compareSiblingSubtrees);
+  const sortedTasks: ProjectTask[] = [];
+  const emitted = new Set<string>();
+
+  const emitPreorder = (node: ProjectTask) => {
+    if (emitted.has(node.id)) return;
+    emitted.add(node.id);
+    sortedTasks.push(node);
+    const children = [...(childrenByParent.get(node.id) ?? [])].sort(compareSiblingSubtrees);
+    for (const child of children) {
+      emitPreorder(child);
+    }
+  };
+
+  for (const root of roots) {
+    emitPreorder(root);
+  }
+  for (const t of tasks) {
+    if (!emitted.has(t.id)) emitPreorder(t);
+  }
 
   return { sortedTasks, metaById };
 }
@@ -205,7 +364,9 @@ export function getNextActionForMember(
   userId: string | null | undefined,
 ): ProjectTask | null {
   if (!userId) return null;
-  const readyTasks = sortedTasks.filter((t) => metaById[t.id]?.isReadyNextAction);
+  const readyTasks = sortedTasks
+    .filter((t) => metaById[t.id]?.isReadyNextAction)
+    .sort((a, b) => (metaById[b.id]?.gtdScore ?? 0) - (metaById[a.id]?.gtdScore ?? 0));
   const direct = readyTasks.find((t) => t.assigneeLinkedUserId === userId);
   if (direct) return direct;
   return readyTasks.find((t) => !t.assigneeLinkedUserId) ?? null;
