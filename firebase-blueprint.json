@@ -1,0 +1,273 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated TrackFlow user profile (strictly owner-private).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "age": { "type": "integer" },
+        "gender": { "type": "string", "maxLength": 40 },
+        "roleLabel": { "type": "string", "maxLength": 80 },
+        "skills": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "PII-free workload visibility profile for collaborators.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "roleLabel": { "type": "string", "maxLength": 80 },
+        "skills": { "type": "array" },
+        "activeTaskCount": { "type": "integer" },
+        "workloadPct": { "type": "number" },
+        "workloadStatus": { "type": "string", "enum": ["free", "medium", "busy"] },
+        "isDiscoverable": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "roleLabel", "skills", "activeTaskCount", "workloadPct", "workloadStatus", "isDiscoverable", "updatedAt"]
+    },
+    "EmailDirectoryEntry": {
+      "title": "EmailDirectoryEntry",
+      "description": "SHA-256 hashed email lookup document (no raw email PII) for resolving registered collaborators.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "roleLabel": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "roleLabel", "updatedAt"]
+    },
+    "PersonalTask": {
+      "title": "PersonalTask",
+      "description": "Personal task owned by a single user with time sorting, star priority, and alarm support.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "scheduledTime": { "type": "string", "maxLength": 20 },
+        "scheduledDate": { "type": "string", "maxLength": 20 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "starred": { "type": "boolean" },
+        "alarmTime": { "type": "string", "maxLength": 30 },
+        "alarmTriggered": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "done"] },
+        "source": { "type": "string", "enum": ["organizer", "quick_capture", "manual"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "notes", "priority", "starred", "alarmTriggered", "status", "source", "createdAt", "updatedAt"]
+    },
+    "NetworkPerson": {
+      "title": "NetworkPerson",
+      "description": "Person in a user's Network directory (pre-seeded demo teammates + user-added contacts) with workload tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 254 },
+        "roleLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "skills": { "type": "array" },
+        "basePersonalTasks": { "type": "integer" },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "connectionRequestId": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "roleLabel", "skills", "basePersonalTasks", "isDemo", "createdAt", "updatedAt"]
+    },
+    "NetworkRequest": {
+      "title": "NetworkRequest",
+      "description": "Connection request between two registered TrackFlow users (pending until accepted or declined).",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "senderRoleLabel": { "type": "string", "maxLength": 80 },
+        "senderSkills": { "type": "array" },
+        "receiverId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiverName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "receiverRoleLabel": { "type": "string", "maxLength": 80 },
+        "receiverSkills": { "type": "array" },
+        "participantIds": { "type": "array", "description": "Exactly [senderId, receiverId] for query authorization." },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "senderRoleLabel", "senderSkills", "receiverId", "receiverName", "receiverRoleLabel", "receiverSkills", "participantIds", "status", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Immutable person-to-person direct message between two TrackFlow users.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array", "description": "Sorted pair [uid1, uid2] of conversation participants." },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "participantIds", "senderId", "senderName", "recipientId", "text", "createdAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Collaborative project where the creator is the sole Admin.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "adminId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "memberIds": { "type": "array", "description": "Bounded list of collaborator Firebase UIDs (max 25)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "adminId", "adminName", "memberIds", "createdAt", "updatedAt"]
+    },
+    "ProjectMember": {
+      "title": "ProjectMember",
+      "description": "Member entry inside a collaborative project (Admin-only mutations).",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array" },
+        "networkPersonId": { "type": "string", "maxLength": 128 },
+        "linkedUserId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 254 },
+        "roleTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "skills": { "type": "array" },
+        "isProjectAdmin": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "adminId", "memberIds", "name", "roleTitle", "skills", "isProjectAdmin", "createdAt"]
+    },
+    "ProjectTask": {
+      "title": "ProjectTask",
+      "description": "GTD task inside a collaborative project; Project Admin creates/edits/reassigns/accepts/deletes, and assigned members submit todo tasks for Admin acceptance.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "roleTag": { "type": "string", "maxLength": 60 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "dependsOnTaskIds": { "type": "array" },
+        "assigneeMemberId": { "type": "string", "maxLength": 128 },
+        "assigneeName": { "type": "string", "maxLength": 100 },
+        "assigneeLinkedUserId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["todo", "submitted", "done"] },
+        "submittedById": { "type": "string", "maxLength": 128 },
+        "submittedByName": { "type": "string", "maxLength": 100 },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "acceptedById": { "type": "string", "maxLength": 128 },
+        "acceptedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "adminId", "memberIds", "title", "description", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "ProjectInvite": {
+      "title": "ProjectInvite",
+      "description": "Invitation sent by a Project Admin to a registered TrackFlow user; invitee joins project atomically upon accepting.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "projectDescription": { "type": "string", "maxLength": 1000 },
+        "adminId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "inviteeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "inviteeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "inviteeRoleTitle": { "type": "string", "maxLength": 80 },
+        "inviteeSkills": { "type": "array" },
+        "networkPersonId": { "type": "string", "maxLength": 128 },
+        "participantIds": { "type": "array", "description": "Exactly [adminId, inviteeId] for query authorization." },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "projectName", "projectDescription", "adminId", "adminName", "inviteeId", "inviteeName", "inviteeRoleTitle", "inviteeSkills", "participantIds", "status", "createdAt", "updatedAt"]
+    },
+    "ProjectMessage": {
+      "title": "ProjectMessage",
+      "description": "Real-time Team Chat message inside a collaborative project.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberIds": { "type": "array" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "adminId", "memberIds", "senderId", "senderName", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user account records."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "PII-free workload visibility profiles."
+    },
+    "/emailDirectory/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailDirectoryEntry" },
+      "description": "SHA-256 email lookup directory (get-only, list disabled)."
+    },
+    "/personalTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/PersonalTask" },
+      "description": "User-private personal tasks with time, star priority, and alarm."
+    },
+    "/networkPeople/{personId}": {
+      "schema": { "$ref": "#/entities/NetworkPerson" },
+      "description": "User's Network contacts including mutually accepted connections."
+    },
+    "/networkRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/NetworkRequest" },
+      "description": "Pending/accepted/declined Network connection requests between two users."
+    },
+    "/directMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Person-to-person direct messages scoped to the two participants."
+    },
+    "/projectInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ProjectInvite" },
+      "description": "Project invitations sent by Project Admins; invitees accept to join the project."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Collaborative projects where creator is Admin."
+    },
+    "/projects/{projectId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/ProjectMember" },
+      "description": "Project members managed by Project Admin or joined via accepted invitation."
+    },
+    "/projects/{projectId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/ProjectTask" },
+      "description": "Project tasks created/managed by Project Admin; assigned members may mark their tasks done."
+    },
+    "/projects/{projectId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ProjectMessage" },
+      "description": "Project Team Chat messages accessible to project members."
+    }
+  }
+}

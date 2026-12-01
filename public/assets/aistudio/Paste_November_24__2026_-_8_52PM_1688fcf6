@@ -1,0 +1,1759 @@
+# MASTER IMPLEMENTATION PROMPT
+# TRACKFLOW 2.0 — PERSONAL + COLLABORATIVE AI-POWERED GTD WORKSPACE
+
+## 1. ROLE AND PRIMARY OBJECTIVE
+
+Act as a Senior Full-Stack Software Architect, AI Agent Engineer, Database Architect, UX Designer and Product Engineer.
+
+You are working on an EXISTING application called **TrackFlow — Calm GTD Productivity Workspace**.
+
+Your task is to upgrade the existing application into:
+
+**TrackFlow 2.0: An AI-Powered Personal and Collaborative GTD Workspace.**
+
+IMPORTANT: The existing Personal GTD functionality is already implemented and working. Do NOT rebuild the application from scratch, remove existing features, or replace its current architecture unnecessarily.
+
+You must inspect the existing source code, components, routing, database, authentication, AI integration, JSON processing logic and state management before making changes.
+
+Your primary goal is to preserve the working Personal GTD engine and extend it into a fully functional collaborative multi-user project management platform.
+
+This is an implementation task, NOT just a UI design task. Build working features, database operations, relationships, permissions, agent actions and real-time interactions.
+
+Do not stop after generating a plan or mockup. Implement the functionality.
+
+---
+
+# 2. EXISTING APPLICATION — PRESERVE EVERYTHING
+
+The current application contains these pages and features:
+
+### Dashboard
+- Personal productivity overview.
+- Active Next Actions.
+- Inbox Pending.
+- Stalled Projects.
+- Weekly Review status.
+- Today's Focus.
+- One-by-One Focus Queue.
+- Upcoming Alarms.
+- Quick Capture.
+- AI Assistant.
+
+### Inbox
+- Capture Thought.
+- Add to Inbox.
+- Unprocessed Inbox.
+- Four-step Clarify and Organize workflow.
+- Convert captured thoughts into actions, projects or deferred items.
+
+### Focus
+- Context selection.
+- Focus Queue.
+- Priority scores.
+- Due dates.
+- Starred tasks.
+- Alarm management.
+- Complete, Skip, Later.
+- AI Suggestions.
+
+### Projects
+- Active, On Hold, Completed and All filters.
+- Create New Project.
+- Project Name.
+- Description.
+- Default Context.
+- First Physical Next Action.
+- Project lifecycle management.
+- Stalled project detection.
+- Add Next Action inside a project.
+
+### Review
+- Weekly Review.
+- Review incomplete projects.
+- Identify projects without next actions.
+- Clear open loops.
+
+### Insights
+- Existing personal productivity analytics.
+
+### Settings
+- Existing personal preferences and configurations.
+
+Preserve the current navigation, visual identity, typography, responsive design, dark mode and existing workflows.
+
+Existing Personal GTD users must continue to use the application exactly as before.
+
+---
+
+# 3. NEW PRODUCT ARCHITECTURE
+
+TrackFlow must now support two connected operating environments.
+
+## A. Personal Workspace
+
+Each user has an independent personal workspace.
+
+It manages:
+- Personal tasks.
+- Personal projects.
+- Personal priorities.
+- Personal schedules.
+- Personal reminders.
+- Focus sessions.
+- Personal productivity insights.
+- Inbox and weekly reviews.
+
+## B. Collaborative Workspace
+
+Users can create, join and participate in shared team workspaces.
+
+A collaborative workspace must support:
+- Multiple members.
+- One or more administrators.
+- Project leaders.
+- Project members.
+- Shared projects.
+- Shared task boards.
+- Task assignment.
+- Member availability.
+- Skill profiles.
+- Workload analysis.
+- Project-specific priorities.
+- Project chat.
+- AI-powered task distribution.
+- Approval workflows.
+- Project points and contribution tracking.
+- Activity history.
+- Real-time notifications.
+
+A user may have their own Personal Workspace and participate in multiple Collaborative Workspaces simultaneously.
+
+Personal and collaborative data must remain properly separated, with controlled connections between them.
+
+---
+
+# 4. WORKSPACE AND PROJECT CREATION
+
+Upgrade the existing Projects section without removing its current functionality.
+
+Introduce two project types:
+
+1. Personal Project.
+2. Collaborative Project.
+
+When creating a new project, allow users to select the project type.
+
+For Personal Projects, retain the existing creation flow:
+- Project Name.
+- Description.
+- Default Context.
+- First Physical Next Action.
+
+For Collaborative Projects, extend the creation form with:
+
+- Project Name.
+- Project Description.
+- Project Goal / Desired Outcome.
+- Project Type.
+- Start Date.
+- Target Deadline.
+- Project Leader.
+- Team Members.
+- Required Skills.
+- Expected Complexity.
+- Estimated Workload.
+- Project Priority.
+- Project Rules.
+- Default Context.
+- Initial Tasks.
+- Point Budget (optional).
+
+The creator becomes the Project Owner or Leader by default.
+
+Allow the owner to invite users by email, username or an available supported invitation method.
+
+Implement invitation statuses:
+- Pending.
+- Accepted.
+- Declined.
+- Cancelled.
+
+A user must accept an invitation before becoming an active project member.
+
+Support multiple members in one project, including 4–10 members or more.
+
+Do not hardcode a four-member team.
+
+---
+
+# 5. PROJECT ROLES AND PERMISSIONS
+
+Implement role-based access control.
+
+Roles:
+
+### Workspace Owner
+- Owns the workspace.
+- Controls workspace-level settings.
+- Can assign workspace administrators.
+- Can manage workspace membership.
+
+### Workspace Admin
+- Manages workspace rules.
+- Manages members and invitations.
+- Creates and manages projects.
+- Controls workspace-level permissions.
+
+### Project Leader
+- Manages an individual project.
+- Adds or removes project members.
+- Creates tasks.
+- Approves task assignments when required.
+- Approves task completion.
+- Manages project priorities.
+- Views project workload and progress.
+- Manages project points and rules.
+
+### Project Member
+- Views authorized project information.
+- Receives assigned tasks.
+- Accepts or declines task offers.
+- Updates task progress.
+- Completes tasks.
+- Participates in project chat.
+- Requests assistance.
+- Views their own contribution statistics.
+
+Enforce permissions on the backend, not only by hiding frontend buttons.
+
+A member must never be able to approve their own task completion if independent approval is required by project rules.
+
+---
+
+# 6. THE COLLABORATIVE AI AGENT — CORE FEATURE
+
+This is the most important feature of TrackFlow 2.0.
+
+The AI Agent must become an active project companion, not merely a chatbot.
+
+It must work in:
+
+1. Personal Workspace.
+2. Collaborative Workspace.
+3. Individual Project.
+4. Project Chat.
+5. Task Management.
+6. Personal and Team Scheduling.
+
+The existing JSON-based AI integration must be preserved and extended.
+
+The Agent must understand user requests, identify their intent, create structured JSON actions, validate those actions, execute authorized operations and return understandable responses.
+
+Do not replace the existing JSON-based architecture with uncontrolled free-form database operations.
+
+## Agent Capabilities
+
+The Agent must:
+
+- Understand natural language instructions.
+- Understand project descriptions and desired outcomes.
+- Break large projects into smaller tasks.
+- Identify dependencies between tasks.
+- Estimate task complexity.
+- Estimate task duration.
+- Identify required skills.
+- Evaluate member availability.
+- Evaluate member workload.
+- Evaluate member experience.
+- Recommend suitable members.
+- Create task assignments.
+- Request member acceptance when configured.
+- Request leader approval when configured.
+- Schedule tasks.
+- Reschedule conflicting tasks.
+- Detect overloaded members.
+- Detect stalled projects.
+- Send reminders.
+- Track progress.
+- Update project status.
+- Explain why it made a recommendation.
+
+The Agent must distinguish between:
+- Personal task.
+- Personal project.
+- Shared project task.
+- Task assignment.
+- Task offer.
+- Assistance request.
+- Schedule event.
+- Project decision.
+- Approval request.
+
+It must never silently convert a private personal task into a shared task.
+
+---
+
+# 7. JSON-FIRST AGENT ARCHITECTURE
+
+IMPORTANT: The existing AI Agent works with JSON input and JSON output.
+
+Preserve this design.
+
+Implement a strict, validated JSON action protocol.
+
+The Agent should return structured actions in a predictable format similar to:
+
+{
+  "version": "2.0",
+  "intent": "create_project_tasks",
+  "workspace_id": "workspace_123",
+  "project_id": "project_456",
+  "actions": [
+    {
+      "type": "create_task",
+      "title": "Design the user interface",
+      "description": "Create the main project dashboard",
+      "required_skills": ["UI/UX", "Figma"],
+      "complexity": "medium",
+      "estimated_hours": 6,
+      "priority": 80,
+      "suggested_assignee_id": "user_789",
+      "assignment_status": "proposed"
+    }
+  ],
+  "requires_confirmation": true,
+  "reasoning_summary": "This member has relevant skills and available capacity.",
+  "response": "I created a proposed task plan for your project."
+}
+
+This is an illustrative schema. Adapt it to the existing codebase and current JSON contract.
+
+Create a centralized Agent Action Registry.
+
+Supported action types should include:
+
+- create_personal_task
+- update_personal_task
+- create_project
+- update_project
+- create_project_task
+- update_project_task
+- delete_project_task
+- suggest_assignee
+- offer_task_to_member
+- assign_task
+- accept_task
+- decline_task
+- approve_assignment
+- request_task_help
+- create_assistance_offer
+- create_schedule
+- reschedule_task
+- complete_task
+- submit_task_for_review
+- approve_task_completion
+- reject_task_completion
+- create_project_message
+- summarize_project
+- generate_project_plan
+- calculate_workload
+- generate_weekly_review
+- send_notification
+- update_project_priority
+
+Implement:
+- JSON schema validation.
+- Required field validation.
+- Authentication checks.
+- Workspace membership checks.
+- Role permission checks.
+- Project ownership checks.
+- Duplicate action prevention.
+- Safe execution.
+- Action result reporting.
+- Audit logs.
+- Error handling.
+
+The Agent must never execute arbitrary SQL or directly modify database records outside the authorized action layer.
+
+Use database transactions for operations that affect multiple related records.
+
+For high-impact actions such as deleting tasks, removing members, changing project rules or finalizing assignments, request confirmation according to permissions and settings.
+
+---
+
+# 8. NATURAL LANGUAGE PROJECT MANAGEMENT
+
+The Project Leader should be able to give instructions in ordinary language.
+
+Example:
+
+"AI, we have four members. We need to complete our AI Productivity Project within seven days. Divide the work according to everyone's skills and workload."
+
+The Agent should:
+
+1. Read the project goal.
+2. Read its existing tasks.
+3. Identify missing tasks.
+4. Break down the project into actionable tasks.
+5. Identify required skills.
+6. Estimate complexity and time.
+7. Read each member's skill profile.
+8. Read each member's available capacity.
+9. Check their existing personal and project workload.
+10. Check their personal-versus-project priority settings.
+11. Generate a proposed assignment plan.
+12. Explain the proposed distribution.
+13. Ask the Project Leader to approve the plan when required.
+14. Create the approved assignments.
+15. Notify the members.
+
+Another example:
+
+"Create today's tasks for everyone and make sure no member gets overloaded."
+
+The Agent should:
+- Identify today's project priorities.
+- Read existing tasks.
+- Avoid duplicate tasks.
+- Check deadlines.
+- Check member availability.
+- Create missing tasks.
+- Propose assignments.
+- Schedule work.
+- Notify relevant members.
+
+Do not automatically create duplicate tasks on repeated instructions.
+
+Support daily, weekly and multi-day project planning.
+
+---
+
+# 9. MEMBER SKILLS, EXPERIENCE AND CAPABILITY PROFILE
+
+Every user should have a personal capability profile.
+
+Add a section under Settings called:
+
+**My Work Profile**
+
+Fields:
+
+- Skills.
+- Skill categories.
+- Skill proficiency.
+- Years or level of experience (optional).
+- Previous project experience.
+- Preferred task types.
+- Maximum daily working hours.
+- Maximum weekly working hours.
+- Preferred working hours.
+- Available days.
+- Current commitments.
+- Preferred complexity level.
+- Self-reported capability.
+- Learning interests.
+
+Skill proficiency can use:
+- Beginner.
+- Intermediate.
+- Advanced.
+- Expert.
+
+Task complexity:
+- Very Easy.
+- Easy.
+- Medium.
+- Hard.
+- Very Hard.
+
+The Agent must consider both declared skills and demonstrated task history.
+
+Track:
+- Completed tasks.
+- On-time completion.
+- Delayed tasks.
+- Reopened tasks.
+- Estimated versus actual completion time.
+- Project participation.
+- Task complexity successfully handled.
+
+Use historical performance carefully. A member should not be permanently limited by previous performance.
+
+Allow members to update their own skills and availability.
+
+Do not treat self-reported skill ratings as verified facts.
+
+---
+
+# 10. INTELLIGENT WORKLOAD AND ASSIGNMENT ENGINE
+
+Build a real task recommendation engine.
+
+Do not assign tasks randomly or only based on skill matching.
+
+Consider these factors:
+
+1. Skill match.
+2. Relevant experience.
+3. Current workload.
+4. Available working hours.
+5. Personal task commitments.
+6. Other project commitments.
+7. Task complexity.
+8. Task deadline.
+9. Project priority.
+10. Personal priority preferences.
+11. Existing schedule conflicts.
+12. Member's willingness to participate.
+
+Create a transparent scoring system.
+
+For example:
+
+Candidate Score =
+- Skill Match: 25%
+- Availability: 20%
+- Current Workload: 20%
+- Relevant Experience: 15%
+- Complexity Fit: 10%
+- Priority Compatibility: 10%
+
+These weights should be configurable.
+
+A lower workload should improve suitability, but skill and task fit must also matter.
+
+Do not treat the calculated score as an absolute measure of someone's ability.
+
+For each recommendation, display:
+
+- Member name.
+- Relevant skills.
+- Current workload.
+- Available capacity.
+- Task complexity.
+- Match score.
+- Why the member was selected.
+- Potential conflicts.
+
+Allow the Agent to recommend multiple candidates.
+
+If no suitable member is available, the Agent must say so and suggest:
+- Splitting the task.
+- Reducing the scope.
+- Moving the deadline.
+- Asking for additional members.
+- Reassigning another task.
+
+Never silently overload a member.
+
+---
+
+# 11. TASK ASSIGNMENT AND APPROVAL WORKFLOW
+
+Build a complete assignment lifecycle.
+
+Possible states:
+
+- Draft.
+- Proposed.
+- Offered.
+- Pending Member Acceptance.
+- Accepted.
+- Pending Leader Approval.
+- Assigned.
+- In Progress.
+- Blocked.
+- Submitted for Review.
+- Approved.
+- Rejected.
+- Completed.
+- Cancelled.
+
+Example workflow:
+
+Project Leader:
+"Assign the Backend API task to someone who is available."
+
+Agent:
+"I recommend Karim. He has Advanced Backend skills, 35% workload and sufficient available capacity."
+
+The Agent creates an assignment offer.
+
+Karim receives a notification.
+
+Karim can:
+- Accept.
+- Decline.
+- Ask for clarification.
+
+If he accepts:
+- Follow the project approval rules.
+- If leader approval is required, notify the leader.
+- After approval, confirm assignment.
+- Add the task to Karim's personal Focus Queue.
+- Link the personal task to the shared project task.
+- Update workload calculations.
+
+If Karim declines:
+- Record the decline.
+- Do not count the task as assigned.
+- Recommend another candidate.
+
+If the leader rejects:
+- Return the task to Proposed.
+- Allow the Agent to find another candidate.
+
+Do not count a task as completed merely because a member clicks a button.
+
+Completion must follow the configured review policy.
+
+---
+
+# 12. PERSONAL PRIORITY VS PROJECT PRIORITY ENGINE
+
+This is a major differentiating feature.
+
+Each user must have global priority preferences in Settings.
+
+Add:
+
+**My Priority Preferences**
+
+Allow the user to choose:
+
+- Personal Work First.
+- Balanced Personal and Project Work.
+- Project Work First.
+- Custom Priority.
+
+Also allow a numerical weighting model, for example:
+
+Personal Work: 70%
+Project Work: 30%
+
+Or:
+
+Personal Work: 40%
+Project Work: 60%
+
+These values should be user-configurable and total 100%.
+
+IMPORTANT: This is a scheduling preference, not permission to ignore deadlines or project responsibilities.
+
+A user's priority preferences must influence:
+- Personal Focus Queue.
+- Project Task Recommendations.
+- Daily Schedule.
+- Workload Calculation.
+- Task Assignment Suggestions.
+- Conflict Detection.
+
+## Project-Specific Priority Override
+
+A user must also be able to define a different preference for an individual project.
+
+Example:
+
+Global Preference:
+Personal Work 70%, Project Work 30%.
+
+Project A:
+Personal Work 40%, Project Work 60%.
+
+Project B:
+Personal Work 80%, Project Work 20%.
+
+The project-specific preference overrides the global preference only within that project.
+
+It must not alter other projects or the user's global settings.
+
+## Admin Admission Rules
+
+Project Admins can configure joining requirements.
+
+Examples:
+
+- Members must allocate at least 30% of their work capacity to this project.
+- Members must accept the project workload policy.
+- Members must have at least one required skill.
+- Members must declare their weekly availability.
+- Members must agree to project deadlines.
+
+If a user's priorities or capacity do not satisfy the joining requirements:
+- Explain why.
+- Allow the user to adjust their preferences.
+- Allow the leader to approve an exception if permitted.
+
+Do not let admins silently overwrite a user's personal priorities.
+
+Separate:
+- User Preferences.
+- Project Rules.
+- Workspace Policies.
+
+Resolve conflicts using transparent rules and explain the result.
+
+---
+
+# 13. AUTOMATIC PROJECT TASK GENERATION
+
+The Project Leader should be able to describe a goal instead of manually creating every task.
+
+Example:
+
+"Build a web-based AI task management application in 10 days. We have four developers. Create the work plan."
+
+The Agent should generate:
+
+- Project milestones.
+- Task titles.
+- Detailed descriptions.
+- Dependencies.
+- Required skills.
+- Task complexity.
+- Estimated duration.
+- Suggested deadlines.
+- Suggested assignees.
+- Priority scores.
+
+Show the proposed plan before execution.
+
+Allow the leader to:
+- Approve all.
+- Approve individually.
+- Edit tasks.
+- Remove tasks.
+- Regenerate selected tasks.
+
+Once approved, save tasks in the database.
+
+Also support:
+
+"Generate today's tasks."
+
+"Plan the next three days."
+
+"Review our progress and create the remaining tasks."
+
+"Move the delayed tasks to the next available schedule."
+
+Do not create tasks outside the project's defined scope without confirmation.
+
+---
+
+# 14. COLLABORATIVE PROJECT WORKSPACE UI
+
+Create a dedicated Project Detail page.
+
+When a user clicks a collaborative project, open a full workspace.
+
+Add the following tabs:
+
+### Overview
+- Project name.
+- Description.
+- Goal.
+- Leader.
+- Member avatars.
+- Overall progress.
+- Start date.
+- Deadline.
+- Priority.
+- Health status.
+- Upcoming milestones.
+- Recent activity.
+- AI project summary.
+
+### Tasks
+- All tasks.
+- My Tasks.
+- Unassigned Tasks.
+- Pending Offers.
+- In Progress.
+- Blocked.
+- Completed.
+- Overdue.
+
+Provide:
+- List view.
+- Kanban board.
+- Task details panel.
+- Filters.
+- Sorting.
+- Search.
+- Assignee filter.
+- Priority filter.
+- Deadline filter.
+
+### Members
+Display:
+- Member profile.
+- Role.
+- Skills.
+- Experience.
+- Workload percentage.
+- Available capacity.
+- Assigned tasks.
+- Completed tasks.
+- Current status.
+
+Provide member invitation and removal controls according to permissions.
+
+### Team Chat
+Build an actual project messaging interface.
+
+Features:
+- Send messages.
+- Receive messages.
+- Message timestamps.
+- Sender profiles.
+- Replies.
+- Basic message editing/deletion according to permissions.
+- Task sharing.
+- @mentions.
+- File attachments if supported.
+- AI Agent participation.
+
+### AI Assistant
+Provide a project-aware Agent interface.
+
+The Agent must know:
+- Current project.
+- Current workspace.
+- Project goals.
+- Members.
+- Skills.
+- Workload.
+- Existing tasks.
+- Deadlines.
+- Project rules.
+- Current project status.
+
+### Activity
+Display:
+- Project created.
+- Member joined.
+- Task created.
+- Task assigned.
+- Task accepted.
+- Task declined.
+- Task completed.
+- Task approved.
+- Deadline changed.
+- Project rules changed.
+
+### Project Settings
+- Project name.
+- Description.
+- Leader.
+- Members.
+- Priority rules.
+- Assignment policies.
+- Completion approval policies.
+- Point system.
+- Visibility.
+- Archive/delete options.
+
+Use clear badges and status indicators without overcrowding the interface.
+
+---
+
+# 15. REAL-TIME PROJECT CHAT AND AGENT COMPANION
+
+Build a shared chat system for each collaborative project.
+
+Members should communicate without leaving the workspace.
+
+The Agent should be able to understand messages and identify when an action is needed.
+
+Example:
+
+Member:
+"I cannot finish the frontend task today. I need help."
+
+Agent:
+"I found two members with relevant skills. Rahim has 25% available capacity and Tanvir has 40%."
+
+The Agent can offer assistance or propose splitting the task.
+
+Another example:
+
+Member:
+"Can anyone help me with the API integration?"
+
+Agent:
+"Karim has relevant Backend experience. Would you like me to send him an assistance request?"
+
+The Agent must never expose private personal task descriptions, private messages or confidential personal information in a shared project chat.
+
+Only share availability information according to user privacy settings.
+
+Implement real-time message updates using the existing supported backend technology.
+
+If real-time infrastructure is unavailable, implement a reliable fallback and clearly indicate its limitations.
+
+---
+
+# 16. ASSISTANCE AND TASK-SHARING SYSTEM
+
+Allow members to ask other members for help.
+
+An assistance request must include:
+
+- Original task.
+- Requested help.
+- Required skills.
+- Estimated effort.
+- Preferred deadline.
+- Requesting member.
+- Suggested helper.
+
+Possible states:
+- Open.
+- Offered.
+- Accepted.
+- Declined.
+- Completed.
+- Cancelled.
+
+The Agent should identify suitable helpers using:
+- Skills.
+- Experience.
+- Workload.
+- Availability.
+- Existing commitments.
+
+If another member accepts:
+- Notify the original task owner.
+- Notify the Project Leader if required.
+- Create a linked assistance record or subtasks.
+- Update workload.
+- Preserve task ownership and accountability.
+
+A helper must not automatically become the owner of the original task.
+
+---
+
+# 17. PROJECT POINTS AND CONTRIBUTION SYSTEM
+
+Implement an optional configurable project points system.
+
+The Project Leader can assign a point value to each task.
+
+Example:
+
+Backend API Development = 100 points.
+
+When a member accepts a task, it becomes an approved assignment according to the project's policy.
+
+When the member submits the work and the Project Leader approves it:
+- Award the configured points to the member.
+- Update the project's available point balance if a project point budget is enabled.
+- Record the transaction.
+- Update contribution statistics.
+
+Support:
+- Task point value.
+- Member earned points.
+- Project point budget.
+- Available project points.
+- Pending points.
+- Approved points.
+- Point history.
+- Contribution leaderboard.
+
+IMPORTANT:
+
+Keep point accounting configurable.
+
+Do not silently assume that points are deducted from a member simply because a task is assigned.
+
+The default model should be:
+- Project point budget is allocated to tasks.
+- Approved completion transfers the earned points to the member.
+- Every credit/debit is recorded in a ledger.
+- No negative balance unless explicitly allowed by the project rules.
+
+If a project does not use a point budget, simply award task contribution points after approval.
+
+Support partial credit and rejected completion according to leader settings.
+
+---
+
+# 18. PERSONAL TASK AND PROJECT TASK INTEGRATION
+
+A key feature is that the user must not need two completely separate productivity systems.
+
+When a collaborative task is assigned to a member:
+
+- Create or link an appropriate personal Focus Queue entry.
+- Preserve the shared task as the source of truth.
+- Sync status changes.
+- Sync due dates.
+- Sync priority where permitted.
+- Prevent duplicate personal tasks.
+- Maintain a clear link to the project.
+
+The member should see both personal and project responsibilities in their own Dashboard and Focus Queue.
+
+However:
+
+Private personal task details must remain private.
+
+Other members should only see project-relevant workload information according to privacy permissions.
+
+When a user completes the linked personal task:
+- Update the shared task according to the configured completion policy.
+- If leader approval is required, submit it for review.
+- Do not automatically mark the shared task Approved.
+
+---
+
+# 19. SMART SCHEDULING AND CONFLICT DETECTION
+
+Extend the existing scheduling and alarm engine.
+
+The Agent should consider:
+- Existing alarms.
+- Personal commitments.
+- Project commitments.
+- Available hours.
+- Task estimates.
+- Task dependencies.
+- Deadlines.
+- User priorities.
+- Working days.
+- Time zones.
+
+Detect:
+- Two tasks scheduled at the same time.
+- Overlapping deadlines.
+- Overloaded days.
+- Unrealistic work estimates.
+- Project deadline conflicts.
+
+Example:
+
+A member has:
+- 3 hours of personal assignments.
+- 2 hours of Project A.
+- 3 hours of Project B.
+
+The Agent should calculate the total planned workload and identify whether it exceeds the member's declared capacity.
+
+Suggest alternatives rather than silently moving important commitments.
+
+Support daily and weekly schedule generation.
+
+---
+
+# 20. DASHBOARD UPGRADE
+
+Preserve the current Dashboard layout and add a Personal / Team overview.
+
+Suggested sections:
+
+### My Productivity
+- Personal Active Tasks.
+- Personal Inbox.
+- Personal Focus.
+- Personal Upcoming Alarms.
+
+### My Projects
+- Projects I lead.
+- Projects I joined.
+- My assigned project tasks.
+- Pending task offers.
+- Project deadlines.
+
+### Team Overview
+- Active collaborative projects.
+- Total team members.
+- Tasks in progress.
+- Tasks overdue.
+- Pending approvals.
+- Project health.
+- Team workload distribution.
+
+### AI Recommendations
+Examples:
+- You have three overdue tasks.
+- Karim is overloaded.
+- Two project tasks have no assignee.
+- Project A is approaching its deadline.
+- Your personal and project schedules conflict.
+
+Do not show private information from other members.
+
+---
+
+# 21. INSIGHTS AND ANALYTICS
+
+Extend Insights with two separate views.
+
+### Personal Insights
+Preserve existing functionality and add:
+- Personal completion rate.
+- Time estimates versus actual time.
+- Priority distribution.
+- Weekly productivity.
+- Personal workload.
+
+### Team Insights
+- Project completion percentage.
+- Tasks by status.
+- Member workload distribution.
+- On-time completion.
+- Overdue tasks.
+- Task complexity distribution.
+- Estimated versus actual effort.
+- Project contribution points.
+- Unassigned tasks.
+- Blocked tasks.
+
+Avoid treating raw task counts as the only measure of performance.
+
+Do not publicly rank or shame members based on incomplete or inaccurate data.
+
+---
+
+# 22. SETTINGS UPGRADE
+
+Add the following sections while preserving existing settings.
+
+### Personal Preferences
+- Theme.
+- Notifications.
+- Working hours.
+- Available days.
+- Personal priority preferences.
+- Personal/project work ratio.
+- Default scheduling preferences.
+
+### My Work Profile
+- Skills.
+- Proficiency.
+- Experience.
+- Preferred task complexity.
+- Maximum daily capacity.
+- Maximum weekly capacity.
+- Availability.
+
+### Project Preferences
+- Default project priority.
+- Assignment acceptance preference.
+- Assistance request preference.
+- Project notification preferences.
+
+### Workspace Settings
+Visible only to authorized administrators:
+- Workspace name.
+- Workspace members.
+- Admins.
+- Invitation rules.
+- Default policies.
+- Privacy policies.
+
+---
+
+# 23. NOTIFICATION SYSTEM
+
+Implement in-app notifications for:
+
+- New workspace invitation.
+- Project invitation.
+- Invitation accepted.
+- Task assigned.
+- Task offer received.
+- Assignment accepted.
+- Assignment declined.
+- Assignment approval needed.
+- Task deadline approaching.
+- Task overdue.
+- Assistance requested.
+- Assistance accepted.
+- Task submitted for review.
+- Task approved or rejected.
+- New project message.
+- @mention.
+- Project milestone.
+- Workload warning.
+
+Add notification preferences.
+
+Avoid duplicate notifications.
+
+---
+
+# 24. DATABASE AND DATA MODEL
+
+Inspect the existing database and reuse compatible tables.
+
+Do not create duplicate versions of existing Personal GTD tables.
+
+Extend the database using migrations.
+
+The architecture should support entities similar to:
+
+### Users
+- id
+- name
+- email
+- avatar
+- timezone
+- created_at
+
+### Workspaces
+- id
+- name
+- owner_id
+- workspace_type
+- created_at
+
+### WorkspaceMembers
+- id
+- workspace_id
+- user_id
+- role
+- status
+- joined_at
+
+### Projects
+- id
+- workspace_id
+- owner_id
+- leader_id
+- project_type
+- name
+- description
+- goal
+- priority
+- status
+- start_date
+- deadline
+- created_at
+
+### ProjectMembers
+- id
+- project_id
+- user_id
+- role
+- membership_status
+- joined_at
+
+### Tasks
+- id
+- project_id
+- title
+- description
+- priority
+- complexity
+- estimated_hours
+- actual_hours
+- due_date
+- status
+- created_by
+- created_at
+
+### TaskAssignments
+- id
+- task_id
+- assigned_user_id
+- assigned_by
+- status
+- proposed_at
+- accepted_at
+- approved_at
+
+### UserSkills
+- id
+- user_id
+- skill_name
+- proficiency
+- experience_level
+
+### UserAvailability
+- id
+- user_id
+- available_days
+- working_hours
+- daily_capacity
+- weekly_capacity
+
+### PriorityPreferences
+- id
+- user_id
+- personal_weight
+- project_weight
+
+### ProjectPriorityOverrides
+- id
+- project_id
+- user_id
+- personal_weight
+- project_weight
+
+### ProjectRules
+- id
+- project_id
+- minimum_project_commitment
+- require_member_acceptance
+- require_leader_assignment_approval
+- require_completion_approval
+- other_configurable_rules
+
+### ProjectMessages
+- id
+- project_id
+- sender_id
+- message
+- message_type
+- created_at
+
+### AssistanceRequests
+- id
+- task_id
+- requester_id
+- helper_id
+- description
+- status
+
+### ProjectPointsLedger
+- id
+- project_id
+- task_id
+- user_id
+- transaction_type
+- points
+- status
+- created_at
+
+### Notifications
+- id
+- user_id
+- type
+- title
+- message
+- related_entity_id
+- read_at
+- created_at
+
+### ActivityLogs
+- id
+- workspace_id
+- project_id
+- user_id
+- action
+- entity_type
+- entity_id
+- metadata
+- created_at
+
+These are conceptual entities, not an instruction to duplicate existing tables. Adapt field names, relations and migrations to the existing architecture.
+
+Use proper:
+- Foreign keys.
+- Indexes.
+- Unique constraints.
+- Transactions.
+- Row-level security where supported.
+- Access control.
+- Data validation.
+- Referential integrity.
+
+If Supabase is already used, extend the existing Supabase database and authentication system.
+
+If another backend is already used, continue using it.
+
+Do not introduce a new backend without a clear technical necessity.
+
+---
+
+# 25. REAL-TIME DATA AND MULTI-USER SYNCHRONIZATION
+
+All collaborative operations must work across different authenticated user accounts.
+
+If Member A creates a task:
+- Other authorized members should see the update.
+
+If Member B accepts an assignment:
+- The Project Leader should see the updated status.
+
+If the Leader approves a task:
+- The assigned member should receive the update.
+
+If someone sends a chat message:
+- Other project members should receive it without manually refreshing.
+
+Use the existing real-time infrastructure if available.
+
+Implement safe synchronization and prevent duplicate writes.
+
+If realtime subscriptions are unavailable, use a reliable fallback and explain the limitations.
+
+---
+
+# 26. SECURITY, PRIVACY AND DATA OWNERSHIP
+
+This is a multi-user application. Security is mandatory.
+
+Implement:
+
+- Authentication for all protected operations.
+- Workspace membership verification.
+- Project membership verification.
+- Role-based permissions.
+- Database-level access policies.
+- Private personal task protection.
+- Secure invitation validation.
+- Safe message access.
+- Protected file access if attachments exist.
+- Audit logs.
+
+A user must not be able to:
+- Access another user's private workspace.
+- View private personal tasks.
+- Change another member's personal priorities.
+- Edit tasks without permission.
+- Approve restricted actions.
+- Modify points outside authorized workflows.
+- Access a project merely by guessing its ID.
+
+The AI Agent must execute operations using the authenticated user's permissions.
+
+Never trust an AI-generated user ID, role or workspace ID without verifying it against the authenticated session and database.
+
+---
+
+# 27. AI AGENT BEHAVIOUR AND SAFETY
+
+The Agent should be proactive but controlled.
+
+It can:
+- Analyze.
+- Recommend.
+- Plan.
+- Create drafts.
+- Suggest assignments.
+- Detect conflicts.
+- Prepare schedules.
+
+It must request confirmation or required approval before:
+- Assigning tasks when the project policy requires it.
+- Deleting important data.
+- Changing deadlines for other members.
+- Changing project rules.
+- Removing members.
+- Approving completed work.
+- Modifying point balances.
+
+Always explain important decisions.
+
+The Agent must not invent member availability, skills or experience.
+
+If information is missing, ask for it or clearly state that the recommendation is based on incomplete information.
+
+Keep an audit trail of every executed agent action.
+
+---
+
+# 28. IMPLEMENTATION REQUIREMENTS
+
+Follow this implementation order.
+
+### Phase 1 — Inspect and Protect Existing System
+- Inspect the full codebase.
+- Identify current framework and architecture.
+- Identify database and authentication.
+- Identify existing JSON agent interface.
+- Identify existing Personal GTD data structures.
+- Identify current task and project workflows.
+- Identify reusable components.
+- Preserve existing functionality.
+
+### Phase 2 — Database and Authentication
+- Implement workspace relationships.
+- Implement project membership.
+- Implement invitations.
+- Implement roles.
+- Implement security policies.
+- Implement migrations.
+
+### Phase 3 — Collaborative UI
+- Add workspace switching.
+- Add collaborative project creation.
+- Add project details.
+- Add member management.
+- Add task management.
+- Add chat.
+- Add activity history.
+
+### Phase 4 — Task Assignment Engine
+- Implement skill profiles.
+- Implement availability.
+- Implement workload calculations.
+- Implement complexity matching.
+- Implement task recommendation scoring.
+- Implement assignment and approval lifecycle.
+
+### Phase 5 — JSON-Based AI Agent
+- Extend the existing JSON architecture.
+- Implement the action registry.
+- Implement schema validation.
+- Implement project-aware context.
+- Implement natural language project planning.
+- Implement task distribution.
+- Implement safe action execution.
+
+### Phase 6 — Personal and Project Priority Integration
+- Implement global preferences.
+- Implement project overrides.
+- Implement admin rules.
+- Implement conflict resolution.
+- Integrate with Focus Queue and scheduling.
+
+### Phase 7 — Chat, Assistance and Points
+- Implement real-time chat.
+- Implement Agent chat participation.
+- Implement assistance requests.
+- Implement points ledger.
+- Implement approval workflows.
+
+### Phase 8 — Dashboard and Analytics
+- Add combined Dashboard.
+- Add Team Insights.
+- Add workload visualization.
+- Add project progress.
+- Add notifications.
+
+### Phase 9 — Testing and Validation
+Test the complete system using multiple real test accounts.
+
+Do not test collaboration using only one logged-in user.
+
+---
+
+# 29. REQUIRED END-TO-END ACCEPTANCE TESTS
+
+The application is not complete until these scenarios work.
+
+### Test 1: Create Collaborative Project
+User A creates a project called "AI Productivity Platform".
+
+User A becomes Project Leader.
+
+User A invites Users B, C and D.
+
+All three receive invitations and can accept them.
+
+All four users can access the project according to their roles.
+
+### Test 2: Automatic Task Generation
+User A tells the Agent:
+
+"We have four members. Create all tasks needed to build our AI Productivity Platform within seven days."
+
+The Agent generates tasks, estimates complexity, identifies skills and creates a proposed schedule.
+
+User A reviews and approves the plan.
+
+Tasks are saved correctly.
+
+### Test 3: Intelligent Assignment
+The Agent evaluates all four members.
+
+It checks their skills, availability, experience, capacity, current personal tasks and project workload.
+
+It recommends suitable members.
+
+The leader can approve the recommendations.
+
+### Test 4: Member Acceptance
+User B receives a task offer.
+
+User B accepts.
+
+The leader receives an approval request if the project requires approval.
+
+After approval, the task appears in User B's personal Focus Queue and the shared project board.
+
+### Test 5: Member Declines
+User C declines a task.
+
+The task returns to the appropriate proposed or unassigned state.
+
+The Agent recommends another member.
+
+No duplicate assignment is created.
+
+### Test 6: Personal Priority Conflict
+User B has personal assignments and project assignments.
+
+User B has selected Personal Work First.
+
+The Agent must account for that preference when scheduling and recommending additional work.
+
+### Test 7: Project Priority Override
+User B changes the priority for Project A.
+
+The preference changes only for Project A.
+
+Other projects and global settings remain unchanged.
+
+### Test 8: Admin Rules
+The Admin sets a minimum project commitment.
+
+A user who does not satisfy the requirement cannot automatically join.
+
+The user receives an understandable explanation.
+
+### Test 9: Project Chat
+User A sends a message.
+
+Users B, C and D receive it in real time.
+
+The Agent can respond using project context.
+
+### Test 10: Assistance Request
+User B requests help.
+
+The Agent finds a suitable available member and creates an assistance offer.
+
+The helper accepts.
+
+Both users and the leader receive appropriate updates.
+
+### Test 11: Task Completion and Points
+User B completes a task and submits it for review.
+
+User A approves it.
+
+The task becomes completed.
+
+The points ledger records the transaction.
+
+User B's earned points and project statistics update correctly.
+
+### Test 12: Multi-Project Workload
+User C participates in three projects.
+
+The Agent calculates workload across all three projects and personal commitments.
+
+It warns about overload and prevents inappropriate new assignments according to configured rules.
+
+### Test 13: Privacy
+User A cannot see User B's private personal task details.
+
+User B cannot access a project they do not belong to.
+
+A regular member cannot execute administrator-only operations.
+
+### Test 14: Existing Personal GTD Regression
+Test all existing features:
+- Inbox.
+- Clarification.
+- Personal projects.
+- Focus Queue.
+- Priority scoring.
+- Alarms.
+- Quick Capture.
+- Dashboard.
+- Weekly Review.
+- Insights.
+- Settings.
+
+All existing personal workflows must continue working.
+
+---
+
+# 30. USER EXPERIENCE REQUIREMENTS
+
+Keep the existing TrackFlow visual identity.
+
+The interface should feel like a premium productivity workspace.
+
+Design principles:
+- Calm.
+- Minimal.
+- Professional.
+- Clean.
+- Easy to navigate.
+- Responsive.
+- Accessible.
+
+Use clear separation between:
+- My Personal Workspace.
+- Shared Workspaces.
+- Individual Projects.
+
+Do not overcrowd the Dashboard.
+
+Make the AI Agent accessible from both personal and collaborative areas.
+
+Use contextual AI interactions instead of one generic chatbot for every operation.
+
+For example:
+- Personal AI knows personal tasks.
+- Project AI knows authorized project information.
+- Team AI knows shared team information.
+- Workspace AI knows workspace-level information within its permissions.
+
+Maintain the existing light and dark modes.
+
+---
+
+# 31. IMPORTANT TECHNICAL RULES
+
+1. Do not rebuild the application from scratch.
+2. Do not remove or break existing Personal GTD features.
+3. Do not replace existing working database infrastructure unnecessarily.
+4. Do not use fake users or static hardcoded members in production functionality.
+5. Do not use mock data as a substitute for database operations.
+6. Do not create frontend-only collaboration.
+7. Do not simulate real-time functionality with static UI.
+8. Do not expose private data to the AI Agent or other members without permission.
+9. Do not allow the AI Agent to bypass authentication or authorization.
+10. Do not mark assignments completed without following the configured approval process.
+11. Do not create duplicate tasks on repeated agent instructions.
+12. Do not hardcode workload or skill scores.
+13. Do not overwrite existing JSON contracts without compatibility handling.
+14. Do not silently change user priorities.
+15. Do not claim that an operation succeeded unless the database confirms it.
+16. Handle loading, empty, success and error states.
+17. Ensure all buttons and forms perform real actions.
+18. Use database migrations and preserve existing user data.
+19. Support multiple simultaneous users.
+20. Test all critical flows.
+
+If a required external service, API key or backend configuration is missing, identify it clearly. Implement everything that can be completed with the existing infrastructure and provide the exact remaining configuration steps. Do not pretend an unavailable integration is working.
+
+---
+
+# 32. FINAL DELIVERY REQUIREMENTS
+
+When implementation is finished, provide:
+
+1. Summary of existing architecture discovered.
+2. List of features preserved.
+3. List of new features implemented.
+4. Database tables created or modified.
+5. Database migrations.
+6. Authentication and authorization changes.
+7. JSON Agent actions and schemas.
+8. New routes and UI components.
+9. Real-time implementation details.
+10. End-to-end test results.
+11. Remaining limitations.
+12. Required API keys or environment variables.
+13. Instructions to run and test the complete application.
+
+Most importantly:
+
+**Deliver a working TrackFlow 2.0 application, not just a visually redesigned prototype.**
+
+The final product must combine the power of a Personal GTD Assistant with an intelligent Collaborative Project Management Agent.
+
+A user should be able to manage their personal life, participate in multiple projects, communicate with teammates, receive intelligently assigned tasks and let the AI Agent coordinate project execution while respecting individual priorities, availability, workload and permissions.
+
+Build this as a coherent, fully integrated product.

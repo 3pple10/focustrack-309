@@ -1,0 +1,212 @@
+import type { ProjectTask, TaskPriority } from '../types/trackflow';
+
+export interface DueDateUrgency {
+  label: string;
+  tone: 'overdue' | 'soon' | 'normal';
+  boost: number;
+  daysRemaining: number;
+}
+
+export interface GtdTaskMeta {
+  taskId: string;
+  isBlocked: boolean;
+  isReadyNextAction: boolean;
+  blockingTaskIds: string[];
+  blockingTaskTitles: string[];
+  unblocksCount: number;
+  gtdScore: number;
+  dueInfo: DueDateUrgency | null;
+}
+
+const PRIORITY_GTD_SCORE: Record<TaskPriority, number> = {
+  high: 300,
+  medium: 200,
+  low: 100,
+};
+
+export function computeDueDateFromDays(daysFromNow: number, baseDate = new Date()): string {
+  const safeDays = Math.max(0, Math.min(365, Math.round(daysFromNow)));
+  const d = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate()));
+  d.setUTCDate(d.getUTCDate() + safeDays);
+  return d.toISOString().slice(0, 10);
+}
+
+export function getDueDateUrgency(
+  dueDate: string | null | undefined,
+  now = new Date(),
+): DueDateUrgency | null {
+  if (!dueDate) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dueDate.trim());
+  if (!match) return null;
+
+  const targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const diffDays = Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+
+  if (diffDays < 0) {
+    return {
+      label: `Overdue ${Math.abs(diffDays)}d`,
+      tone: 'overdue',
+      boost: 120,
+      daysRemaining: diffDays,
+    };
+  }
+  if (diffDays === 0) {
+    return {
+      label: 'Due today',
+      tone: 'soon',
+      boost: 95,
+      daysRemaining: 0,
+    };
+  }
+  if (diffDays === 1) {
+    return {
+      label: 'Due tomorrow',
+      tone: 'soon',
+      boost: 75,
+      daysRemaining: 1,
+    };
+  }
+  if (diffDays <= 3) {
+    return {
+      label: `${diffDays}d left`,
+      tone: 'normal',
+      boost: 40,
+      daysRemaining: diffDays,
+    };
+  }
+  return {
+    label: `Due ${match[0]}`,
+    tone: 'normal',
+    boost: 0,
+    daysRemaining: diffDays,
+  };
+}
+
+export function analyzeProjectTasksGTD(
+  tasks: ProjectTask[],
+  options: {
+    now?: Date;
+    viewerUserId?: string | null;
+    viewerIsAdmin?: boolean;
+  } = {},
+): {
+  sortedTasks: ProjectTask[];
+  metaById: Record<string, GtdTaskMeta>;
+} {
+  const now = options.now ?? new Date();
+  const viewerIsAdmin = Boolean(options.viewerIsAdmin);
+  const viewerUserId = options.viewerUserId ?? null;
+
+  const taskById = new Map<string, ProjectTask>();
+  for (const t of tasks) {
+    taskById.set(t.id, t);
+  }
+
+  // Build reverse dependency map (prerequisite -> dependent incomplete tasks)
+  const directDependents = new Map<string, string[]>();
+  for (const t of tasks) {
+    if (t.status === 'done') continue;
+    for (const depId of t.dependsOnTaskIds ?? []) {
+      if (depId === t.id || !taskById.has(depId)) continue;
+      const list = directDependents.get(depId) ?? [];
+      list.push(t.id);
+      directDependents.set(depId, list);
+    }
+  }
+
+  const countTransitiveUnblocked = (rootId: string): number => {
+    const visited = new Set<string>();
+    const queue = [...(directDependents.get(rootId) ?? [])];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      if (curr === rootId || visited.has(curr)) continue;
+      visited.add(curr);
+      for (const nextId of directDependents.get(curr) ?? []) {
+        if (!visited.has(nextId)) {
+          queue.push(nextId);
+        }
+      }
+    }
+    return visited.size;
+  };
+
+  const metaById: Record<string, GtdTaskMeta> = {};
+
+  for (const t of tasks) {
+    const blockingTasks = (t.dependsOnTaskIds ?? [])
+      .map((depId) => taskById.get(depId))
+      .filter((dep): dep is ProjectTask => Boolean(dep && dep.id !== t.id && dep.status !== 'done'));
+
+    const isBlocked = t.status !== 'done' && blockingTasks.length > 0;
+    const isReadyNextAction = t.status === 'todo' && !isBlocked;
+    const unblocksCount = t.status !== 'done' ? countTransitiveUnblocked(t.id) : 0;
+    const dueInfo = t.status !== 'done' ? getDueDateUrgency(t.dueDate, now) : null;
+
+    const basePriority = PRIORITY_GTD_SCORE[t.priority] ?? 200;
+    const unblockBoost = Math.min(3, unblocksCount) * 60;
+    const deadlineBoost = dueInfo?.boost ?? 0;
+    const gtdScore = t.status === 'done' ? 0 : basePriority + unblockBoost + deadlineBoost;
+
+    metaById[t.id] = {
+      taskId: t.id,
+      isBlocked,
+      isReadyNextAction,
+      blockingTaskIds: blockingTasks.map((b) => b.id),
+      blockingTaskTitles: blockingTasks.map((b) => b.title),
+      unblocksCount,
+      gtdScore,
+      dueInfo,
+    };
+  }
+
+  const getBucket = (t: ProjectTask): number => {
+    if (t.status === 'done') return 3;
+    const meta = metaById[t.id];
+    if (viewerIsAdmin) {
+      // Admin sees submitted work awaiting "I accepted it" first, then ready work, then blocked work
+      if (t.status === 'submitted') return 0;
+      return meta?.isBlocked ? 2 : 1;
+    }
+    // Members see ready Next Actions first, then their submitted items waiting on Admin, then waiting/blocked tasks
+    if (t.status === 'todo' && !meta?.isBlocked) return 0;
+    if (t.status === 'submitted') return 1;
+    return 2;
+  };
+
+  const sortedTasks = [...tasks].sort((a, b) => {
+    const bucketDiff = getBucket(a) - getBucket(b);
+    if (bucketDiff !== 0) return bucketDiff;
+
+    const metaA = metaById[a.id];
+    const metaB = metaById[b.id];
+
+    // Inside Ready / Blocked buckets, higher GTD score (importance + unblocking teammates + urgency) comes first
+    if (metaA && metaB && metaA.gtdScore !== metaB.gtdScore) {
+      return metaB.gtdScore - metaA.gtdScore;
+    }
+
+    // For normal members in Ready bucket, slight tie-break boost for tasks directly assigned to them
+    if (!viewerIsAdmin && viewerUserId) {
+      const aMine = a.assigneeLinkedUserId === viewerUserId ? 0 : 1;
+      const bMine = b.assigneeLinkedUserId === viewerUserId ? 0 : 1;
+      if (aMine !== bMine) return aMine - bMine;
+    }
+
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+
+  return { sortedTasks, metaById };
+}
+
+export function getNextActionForMember(
+  sortedTasks: ProjectTask[],
+  metaById: Record<string, GtdTaskMeta>,
+  userId: string | null | undefined,
+): ProjectTask | null {
+  if (!userId) return null;
+  const readyTasks = sortedTasks.filter((t) => metaById[t.id]?.isReadyNextAction);
+  const direct = readyTasks.find((t) => t.assigneeLinkedUserId === userId);
+  if (direct) return direct;
+  return readyTasks.find((t) => !t.assigneeLinkedUserId) ?? null;
+}
