@@ -7,6 +7,7 @@ import {
   canAddChildTask,
   collectDescendantTaskIds,
   computeDueDateFromDays,
+  computeParentAutoRollups,
   computeParentAutoStatusUpdates,
   formatCompletionPctLabel,
   getChildLevelLabel,
@@ -280,3 +281,106 @@ test('calculateCompletionPct and formatCompletionPctLabel match exact fractional
   assert.equal(formatCompletionPctLabel(1, 3), '33.33%');
   assert.equal(formatCompletionPctLabel(1, 2), '50%');
 });
+
+test('parents inherit latest child dueDate and unique leaf performers bottom-up (L2 -> L1 -> L0)', () => {
+  const now = new Date('2026-12-01T00:00:00Z');
+  const tasks: ProjectTask[] = [
+    makeTask({
+      id: 'p_l0',
+      title: 'Assessor Report',
+      depth: 0,
+      parentTaskId: null,
+      dueDate: '2026-12-20', // stale direct due date should be ignored because children decide it
+      assigneeMemberId: 'pm_stale',
+      assigneeName: 'StaleOwner',
+      assigneeLinkedUserId: 'u_stale',
+    }),
+    makeTask({
+      id: 'p_l1_title',
+      title: 'Give the Title',
+      depth: 1,
+      parentTaskId: 'p_l0',
+      dueDate: '2026-12-03',
+      assigneeMemberId: 'pm_shubho',
+      assigneeName: 'Shubho',
+      assigneeLinkedUserId: 'u_shubho',
+    }),
+    makeTask({
+      id: 'p_l1_desc',
+      title: 'Description',
+      depth: 1,
+      parentTaskId: 'p_l0',
+      dueDate: '2026-12-15', // stale direct due date
+      assigneeMemberId: 'pm_stale2',
+      assigneeName: 'StaleSubOwner',
+      assigneeLinkedUserId: 'u_stale2',
+    }),
+    makeTask({
+      id: 'p_l2_sec1',
+      title: 'Section 1',
+      depth: 2,
+      parentTaskId: 'p_l1_desc',
+      dueDate: '2026-12-04',
+      assigneeMemberId: 'pm_tanjil',
+      assigneeName: 'Tanjil',
+      assigneeLinkedUserId: 'u_tanjil',
+    }),
+    makeTask({
+      id: 'p_l2_sec2',
+      title: 'Section 2',
+      depth: 2,
+      parentTaskId: 'p_l1_desc',
+      dueDate: '2026-12-08',
+      assigneeMemberId: 'pm_pedro',
+      assigneeName: 'Pedro',
+      assigneeLinkedUserId: 'u_pedro',
+    }),
+    makeTask({
+      id: 'p_l2_sec3',
+      title: 'Section 3',
+      depth: 2,
+      parentTaskId: 'p_l1_desc',
+      dueDate: '2026-12-06',
+      assigneeMemberId: 'pm_pedro',
+      assigneeName: 'Pedro', // duplicate performer across two babies -> deduped on parents
+      assigneeLinkedUserId: 'u_pedro',
+    }),
+  ];
+
+  const { metaById } = analyzeProjectTasksGTD(tasks, { now, viewerIsAdmin: true });
+
+  // Parents inherit latest child dueDate bottom-up (2026-12-08)
+  assert.equal(metaById.p_l1_desc.effectiveDueDate, '2026-12-08');
+  assert.equal(metaById.p_l0.effectiveDueDate, '2026-12-08');
+  assert.equal(metaById.p_l1_desc.dueInfo?.label, 'Due 2026-12-08');
+  assert.equal(metaById.p_l0.dueInfo?.label, 'Due 2026-12-08');
+
+  // Performers are inherited strictly from leaf babies, deduped, ignoring parent stale fields
+  assert.deepEqual(metaById.p_l1_title.inheritedPerformerNames, ['Shubho']);
+  assert.deepEqual(metaById.p_l1_desc.inheritedPerformerNames, ['Tanjil', 'Pedro']);
+  assert.deepEqual(metaById.p_l0.inheritedPerformerNames, ['Shubho', 'Tanjil', 'Pedro']);
+
+  // computeParentAutoRollups clears stale parent assignee fields and sets latest dueDate
+  const patches = computeParentAutoRollups(tasks);
+  assert.deepEqual(patches, [
+    {
+      taskId: 'p_l1_desc',
+      nextStatus: 'todo',
+      nextDueDate: '2026-12-08',
+      clearAssignee: true,
+    },
+    {
+      taskId: 'p_l0',
+      nextStatus: 'todo',
+      nextDueDate: '2026-12-08',
+      clearAssignee: true,
+    },
+  ]);
+
+  // Removing the latest child drops parent dueDate to the next latest child (2026-12-06)
+  const afterRemovingLatest = tasks.filter((t) => t.id !== 'p_l2_sec2');
+  const rollupsAfterDelete = computeParentAutoRollups(afterRemovingLatest);
+  assert.equal(rollupsAfterDelete.find((p) => p.taskId === 'p_l1_desc')?.nextDueDate, '2026-12-06');
+  assert.equal(rollupsAfterDelete.find((p) => p.taskId === 'p_l0')?.nextDueDate, '2026-12-06');
+});
+

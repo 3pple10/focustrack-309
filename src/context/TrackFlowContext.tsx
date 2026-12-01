@@ -77,10 +77,59 @@ import {
 import {
   analyzeProjectTasksGTD,
   collectDescendantTaskIds,
-  computeParentAutoStatusUpdates,
+  computeParentAutoRollups,
   getTaskDepth,
   MAX_TASK_DEPTH,
+  type ParentRollupPatch,
 } from '../utils/gtd';
+
+function applyParentRollupDemo(
+  task: ProjectTask,
+  patch: ParentRollupPatch | undefined,
+  adminId: string,
+  nowIso: string,
+): ProjectTask {
+  if (!patch) return task;
+  const statusChanged = task.status !== patch.nextStatus;
+  return {
+    ...task,
+    status: patch.nextStatus,
+    dueDate: patch.nextDueDate,
+    ...(patch.clearAssignee
+      ? { assigneeMemberId: null, assigneeName: null, assigneeLinkedUserId: null }
+      : {}),
+    ...(statusChanged
+      ? {
+          acceptedById: patch.nextStatus === 'done' ? adminId : null,
+          acceptedAt: patch.nextStatus === 'done' ? nowIso : null,
+        }
+      : {}),
+    updatedAt: nowIso,
+  };
+}
+
+function buildParentRollupFirestoreUpdate(
+  existingTask: ProjectTask | undefined,
+  patch: ParentRollupPatch,
+  adminId: string,
+  nowIso: string,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    status: patch.nextStatus,
+    dueDate: patch.nextDueDate,
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.clearAssignee) {
+    payload.assigneeMemberId = null;
+    payload.assigneeName = null;
+    payload.assigneeLinkedUserId = null;
+  }
+  if (!existingTask || existingTask.status !== patch.nextStatus) {
+    payload.acceptedById = patch.nextStatus === 'done' ? adminId : null;
+    payload.acceptedAt = patch.nextStatus === 'done' ? nowIso : null;
+  }
+  return payload;
+}
 
 export type AppMode = 'loading' | 'unauthenticated' | 'firebase' | 'demo';
 
@@ -2365,24 +2414,17 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         createdAt: nowIso,
         updatedAt: nowIso,
       };
-      const ancestorPatches = computeParentAutoStatusUpdates([...existingTasks, created]);
-      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+      const ancestorPatches = computeParentAutoRollups([...existingTasks, created]);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p]));
+      const existingById = new Map(existingTasks.map((t) => [t.id, t]));
 
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
           [projectId]: [
-            ...(prev[projectId] ?? []).map((t) => {
-              const nextStatus = patchMap.get(t.id);
-              if (!nextStatus) return t;
-              return {
-                ...t,
-                status: nextStatus,
-                acceptedById: nextStatus === 'done' ? currentUser.id : null,
-                acceptedAt: nextStatus === 'done' ? nowIso : null,
-                updatedAt: nowIso,
-              };
-            }),
+            ...(prev[projectId] ?? []).map((t) =>
+              applyParentRollupDemo(t, patchMap.get(t.id), currentUser.id, nowIso),
+            ),
             created,
           ],
         }));
@@ -2411,12 +2453,10 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         ancestorPatches.forEach((p) => {
-          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
-            status: p.nextStatus,
-            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
-            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
-            updatedAt: serverTimestamp(),
-          });
+          batch.update(
+            doc(db, 'projects', projectId, 'tasks', p.taskId),
+            buildParentRollupFirestoreUpdate(existingById.get(p.taskId), p, currentUser.id, nowIso),
+          );
         });
         await batch.commit();
       } catch (err) {
@@ -2472,22 +2512,43 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       };
 
       const resolvedHierarchies = drafts.map((d, idx) => resolveParent(d, preparedIds[idx]));
+      const parentIdLookup = new Map<string, string | null>();
+      existingTasks.forEach((t) => parentIdLookup.set(t.id, t.parentTaskId ?? null));
+      preparedIds.forEach((id, idx) => parentIdLookup.set(id, resolvedHierarchies[idx].parentTaskId));
+
+      const parentIdsInBatch = new Set<string>(
+        resolvedHierarchies
+          .map((h) => h.parentTaskId)
+          .filter((pid): pid is string => Boolean(pid)),
+      );
+
+      const getAncestorIds = (selfId: string): Set<string> => {
+        const ancestors = new Set<string>([selfId]);
+        let curr = parentIdLookup.get(selfId) ?? null;
+        while (curr && !ancestors.has(curr)) {
+          ancestors.add(curr);
+          curr = parentIdLookup.get(curr) ?? null;
+        }
+        return ancestors;
+      };
 
       const resolveDeps = (d: AiProjectTaskDraft, selfId: string): string[] => {
+        const forbidden = getAncestorIds(selfId);
         const ids: string[] = [];
         for (const depTitle of d.dependsOnTitles ?? []) {
           const found = titleToId.get(depTitle.trim().toLowerCase());
-          if (found && found !== selfId && !ids.includes(found)) {
+          if (found && !forbidden.has(found) && !ids.includes(found)) {
             ids.push(found);
           }
         }
         return ids.slice(0, 10);
       };
 
-      const created: ProjectTask[] = drafts.map((d, idx) => {
-        const assignee = d.assigneeMemberId ? members.find((m) => m.id === d.assigneeMemberId) : null;
+      const rawCreated: ProjectTask[] = drafts.map((d, idx) => {
         const selfId = preparedIds[idx];
         const hierarchy = resolvedHierarchies[idx];
+        const isParent = parentIdsInBatch.has(selfId);
+        const assignee = !isParent && d.assigneeMemberId ? members.find((m) => m.id === d.assigneeMemberId) : null;
         return {
           id: selfId,
           projectId,
@@ -2497,36 +2558,33 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           description: d.description.slice(0, 1000),
           roleTag: d.roleTag.slice(0, 60) || null,
           priority: d.priority,
-          dueDate: d.dueDate ?? null,
+          dueDate: isParent ? null : d.dueDate ?? null,
           dependsOnTaskIds: resolveDeps(d, selfId),
           parentTaskId: hierarchy.parentTaskId,
           depth: hierarchy.depth,
-          assigneeMemberId: assignee?.id ?? d.assigneeMemberId ?? null,
-          assigneeName: assignee?.name ?? d.assigneeName ?? null,
-          assigneeLinkedUserId: assignee?.linkedUserId ?? null,
+          assigneeMemberId: isParent ? null : assignee?.id ?? d.assigneeMemberId ?? null,
+          assigneeName: isParent ? null : assignee?.name ?? d.assigneeName ?? null,
+          assigneeLinkedUserId: isParent ? null : assignee?.linkedUserId ?? null,
           status: 'todo',
           createdAt: nowIso,
           updatedAt: nowIso,
         };
       });
-      const ancestorPatches = computeParentAutoStatusUpdates([...existingTasks, ...created]);
-      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+
+      const ancestorPatches = computeParentAutoRollups([...existingTasks, ...rawCreated]);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p]));
+      const created = rawCreated.map((t) =>
+        applyParentRollupDemo(t, patchMap.get(t.id), currentUser.id, nowIso),
+      );
+      const existingPatches = ancestorPatches.filter((p) => existingById.has(p.taskId));
 
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
           [projectId]: [
-            ...(prev[projectId] ?? []).map((t) => {
-              const nextStatus = patchMap.get(t.id);
-              if (!nextStatus) return t;
-              return {
-                ...t,
-                status: nextStatus,
-                acceptedById: nextStatus === 'done' ? currentUser.id : null,
-                acceptedAt: nextStatus === 'done' ? nowIso : null,
-                updatedAt: nowIso,
-              };
-            }),
+            ...(prev[projectId] ?? []).map((t) =>
+              applyParentRollupDemo(t, patchMap.get(t.id), currentUser.id, nowIso),
+            ),
             ...created,
           ],
         }));
@@ -2560,13 +2618,11 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
             updatedAt: serverTimestamp(),
           });
         });
-        ancestorPatches.forEach((p) => {
-          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
-            status: p.nextStatus,
-            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
-            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
-            updatedAt: serverTimestamp(),
-          });
+        existingPatches.forEach((p) => {
+          batch.update(
+            doc(db, 'projects', projectId, 'tasks', p.taskId),
+            buildParentRollupFirestoreUpdate(existingById.get(p.taskId), p, currentUser.id, nowIso),
+          );
         });
         await batch.commit();
       } catch (err) {
@@ -2607,6 +2663,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       }
 
       const existingTasks = projectTasksByProject[projectId] ?? [];
+      const existingById = new Map(existingTasks.map((t) => [t.id, t]));
       const hasChildren = existingTasks.some((t) => t.parentTaskId === taskId);
       if (patch.status !== undefined && hasChildren) {
         toast.error('Parent tasks update automatically from their subtasks.');
@@ -2615,6 +2672,16 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
 
       const nowIso = new Date().toISOString();
       const effectivePatch = { ...patch };
+      if (hasChildren) {
+        delete effectivePatch.dueDate;
+        delete effectivePatch.assigneeMemberId;
+        delete effectivePatch.assigneeName;
+        delete effectivePatch.assigneeLinkedUserId;
+        if (Object.keys(effectivePatch).length === 0) {
+          toast.error('Parent tasks inherit due date & performers from their subtasks.');
+          return;
+        }
+      }
       if (effectivePatch.status === 'done') {
         effectivePatch.acceptedById = effectivePatch.acceptedById ?? currentUser.id;
         effectivePatch.acceptedAt = effectivePatch.acceptedAt ?? nowIso;
@@ -2629,26 +2696,22 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       const simulated = existingTasks.map((t) =>
         t.id === taskId ? { ...t, ...effectivePatch, updatedAt: nowIso } : t,
       );
-      const ancestorPatches =
-        patch.status !== undefined ? computeParentAutoStatusUpdates(simulated) : [];
-      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+      const ancestorPatches = computeParentAutoRollups(simulated);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p]));
 
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
           [projectId]: (prev[projectId] ?? []).map((t) => {
             if (t.id === taskId) {
-              return { ...t, ...effectivePatch, updatedAt: nowIso };
+              return applyParentRollupDemo(
+                { ...t, ...effectivePatch, updatedAt: nowIso },
+                patchMap.get(t.id),
+                currentUser.id,
+                nowIso,
+              );
             }
-            const nextStatus = patchMap.get(t.id);
-            if (!nextStatus) return t;
-            return {
-              ...t,
-              status: nextStatus,
-              acceptedById: nextStatus === 'done' ? currentUser.id : null,
-              acceptedAt: nextStatus === 'done' ? nowIso : null,
-              updatedAt: nowIso,
-            };
+            return applyParentRollupDemo(t, patchMap.get(t.id), currentUser.id, nowIso);
           }),
         }));
         return;
@@ -2656,18 +2719,28 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const batch = writeBatch(db);
-        batch.update(doc(db, 'projects', projectId, 'tasks', taskId), {
+        const targetPatch = patchMap.get(taskId);
+        const directFirestorePatch: Record<string, unknown> = {
           ...effectivePatch,
+          ...(targetPatch
+            ? {
+                dueDate: targetPatch.nextDueDate,
+                ...(targetPatch.clearAssignee
+                  ? { assigneeMemberId: null, assigneeName: null, assigneeLinkedUserId: null }
+                  : {}),
+              }
+            : {}),
           updatedAt: serverTimestamp(),
-        });
-        ancestorPatches.forEach((p) => {
-          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
-            status: p.nextStatus,
-            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
-            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
-            updatedAt: serverTimestamp(),
+        };
+        batch.update(doc(db, 'projects', projectId, 'tasks', taskId), directFirestorePatch);
+        ancestorPatches
+          .filter((p) => p.taskId !== taskId)
+          .forEach((p) => {
+            batch.update(
+              doc(db, 'projects', projectId, 'tasks', p.taskId),
+              buildParentRollupFirestoreUpdate(existingById.get(p.taskId), p, currentUser.id, nowIso),
+            );
           });
-        });
         await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/tasks/${taskId}`);
@@ -2751,12 +2824,13 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const existingById = new Map(existingTasks.map((t) => [t.id, t]));
       const nowIso = new Date().toISOString();
       const simulated = existingTasks.map((t) =>
         t.id === taskId ? { ...t, status: 'done' as const } : t,
       );
-      const ancestorPatches = computeParentAutoStatusUpdates(simulated);
-      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+      const ancestorPatches = computeParentAutoRollups(simulated);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p]));
 
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
@@ -2771,15 +2845,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
                 updatedAt: nowIso,
               };
             }
-            const nextStatus = patchMap.get(t.id);
-            if (!nextStatus) return t;
-            return {
-              ...t,
-              status: nextStatus,
-              acceptedById: nextStatus === 'done' ? currentUser.id : null,
-              acceptedAt: nextStatus === 'done' ? nowIso : null,
-              updatedAt: nowIso,
-            };
+            return applyParentRollupDemo(t, patchMap.get(t.id), currentUser.id, nowIso);
           }),
         }));
         return;
@@ -2794,12 +2860,10 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         ancestorPatches.forEach((p) => {
-          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
-            status: p.nextStatus,
-            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
-            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
-            updatedAt: serverTimestamp(),
-          });
+          batch.update(
+            doc(db, 'projects', projectId, 'tasks', p.taskId),
+            buildParentRollupFirestoreUpdate(existingById.get(p.taskId), p, currentUser.id, nowIso),
+          );
         });
         await batch.commit();
       } catch (err) {
@@ -2822,12 +2886,13 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const existingById = new Map(existingTasks.map((t) => [t.id, t]));
       const nowIso = new Date().toISOString();
       const simulated = existingTasks.map((t) =>
         t.id === taskId ? { ...t, status: 'todo' as const } : t,
       );
-      const ancestorPatches = computeParentAutoStatusUpdates(simulated);
-      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+      const ancestorPatches = computeParentAutoRollups(simulated);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p]));
 
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
@@ -2845,15 +2910,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
                 updatedAt: nowIso,
               };
             }
-            const nextStatus = patchMap.get(t.id);
-            if (!nextStatus) return t;
-            return {
-              ...t,
-              status: nextStatus,
-              acceptedById: nextStatus === 'done' ? currentUser.id : null,
-              acceptedAt: nextStatus === 'done' ? nowIso : null,
-              updatedAt: nowIso,
-            };
+            return applyParentRollupDemo(t, patchMap.get(t.id), currentUser.id, nowIso);
           }),
         }));
         return;
@@ -2871,12 +2928,10 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
         ancestorPatches.forEach((p) => {
-          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
-            status: p.nextStatus,
-            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
-            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
-            updatedAt: serverTimestamp(),
-          });
+          batch.update(
+            doc(db, 'projects', projectId, 'tasks', p.taskId),
+            buildParentRollupFirestoreUpdate(existingById.get(p.taskId), p, currentUser.id, nowIso),
+          );
         });
         await batch.commit();
       } catch (err) {
@@ -2922,11 +2977,12 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       }
 
       const tasks = projectTasksByProject[projectId] ?? [];
+      const existingById = new Map(tasks.map((t) => [t.id, t]));
       const descendantIds = collectDescendantTaskIds(taskId, tasks);
       const idsToDelete = new Set([taskId, ...descendantIds]);
       const remaining = tasks.filter((t) => !idsToDelete.has(t.id));
-      const ancestorPatches = computeParentAutoStatusUpdates(remaining);
-      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+      const ancestorPatches = computeParentAutoRollups(remaining);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p]));
       const nowIso = new Date().toISOString();
 
       if (mode === 'demo') {
@@ -2938,15 +2994,7 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
               const cleanedDeps = t.dependsOnTaskIds?.some((depId) => idsToDelete.has(depId))
                 ? { ...t, dependsOnTaskIds: t.dependsOnTaskIds.filter((depId) => !idsToDelete.has(depId)) }
                 : t;
-              const nextStatus = patchMap.get(t.id);
-              if (!nextStatus) return cleanedDeps;
-              return {
-                ...cleanedDeps,
-                status: nextStatus,
-                acceptedById: nextStatus === 'done' ? currentUser.id : null,
-                acceptedAt: nextStatus === 'done' ? nowIso : null,
-                updatedAt: nowIso,
-              };
+              return applyParentRollupDemo(cleanedDeps, patchMap.get(t.id), currentUser.id, nowIso);
             }),
         }));
         return;
@@ -2958,12 +3006,10 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           batch.delete(doc(db, 'projects', projectId, 'tasks', id));
         });
         ancestorPatches.forEach((p) => {
-          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
-            status: p.nextStatus,
-            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
-            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
-            updatedAt: serverTimestamp(),
-          });
+          batch.update(
+            doc(db, 'projects', projectId, 'tasks', p.taskId),
+            buildParentRollupFirestoreUpdate(existingById.get(p.taskId), p, currentUser.id, nowIso),
+          );
         });
         await batch.commit();
       } catch (err) {

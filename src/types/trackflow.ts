@@ -227,3 +227,13 @@ export interface AiProjectTaskDraft {
   assigneeWorkloadStatus: WorkloadStatus;
   reason: string;
 }
+
+export interface ProjectAiConversationSummary {
+  projectGoal: string;
+  recentTopic: string;
+  decisionsAndPreferences: string;
+  lastCreatedTaskTitles: string[];
+  turnCount: number;
+  updatedAt: string;
+}
+

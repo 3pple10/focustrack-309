@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Check,
@@ -8,12 +8,17 @@ import {
   Lock,
   Send,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import { Button } from './ui/Button';
 import { cn } from './ui/cn';
 import { VoiceMicButton } from './VoiceMicButton';
-import type { AiProjectTaskDraft, WorkloadStatus } from '../types/trackflow';
+import type {
+  AiProjectTaskDraft,
+  ProjectAiConversationSummary,
+  WorkloadStatus,
+} from '../types/trackflow';
 import { getWorkloadLabel, type AssigneeCandidate } from '../utils/workload';
 
 export interface ProjectAiChatTurn {
@@ -29,6 +34,7 @@ interface FloatingProjectAiDockProps {
   aiLoading: boolean;
   aiError: string | null;
   aiHistory: ProjectAiChatTurn[];
+  conversationSummary?: ProjectAiConversationSummary | null;
   proposedDrafts: AiProjectTaskDraft[];
   isConfirmingDrafts: boolean;
   candidates: AssigneeCandidate[];
@@ -53,6 +59,7 @@ export function FloatingProjectAiDock({
   aiLoading,
   aiError,
   aiHistory,
+  conversationSummary,
   proposedDrafts,
   isConfirmingDrafts,
   candidates,
@@ -72,6 +79,60 @@ export function FloatingProjectAiDock({
       setTrayExpanded(true);
     }
   }, [aiHistory.length, aiError, proposedDrafts.length]);
+
+  const draftRollups = useMemo(() => {
+    const childrenByParentKey = new Map<string, AiProjectTaskDraft[]>();
+    for (const d of proposedDrafts) {
+      const pk = d.parentTitle?.trim().toLowerCase();
+      if (pk) {
+        const list = childrenByParentKey.get(pk) ?? [];
+        list.push(d);
+        childrenByParentKey.set(pk, list);
+      }
+    }
+
+    const dueCache = new Map<string, string | null>();
+    const performerCache = new Map<string, string[]>();
+
+    const computeForDraft = (draft: AiProjectTaskDraft, trail = new Set<string>()): void => {
+      const key = draft.title.trim().toLowerCase();
+      if (dueCache.has(key) || trail.has(key)) return;
+      trail.add(key);
+
+      const children = childrenByParentKey.get(key) ?? [];
+      if (children.length === 0) {
+        dueCache.set(key, draft.dueDate ?? null);
+        performerCache.set(key, draft.assigneeName ? [draft.assigneeName] : []);
+        return;
+      }
+
+      const dates: string[] = [];
+      const seenNames = new Set<string>();
+      const names: string[] = [];
+      for (const child of children) {
+        computeForDraft(child, trail);
+        const childKey = child.title.trim().toLowerCase();
+        const childDue = dueCache.get(childKey);
+        if (childDue) dates.push(childDue);
+        for (const n of performerCache.get(childKey) ?? []) {
+          const nk = n.toLowerCase();
+          if (!seenNames.has(nk)) {
+            seenNames.add(nk);
+            names.push(n);
+          }
+        }
+      }
+      dates.sort();
+      dueCache.set(key, dates.length > 0 ? dates[dates.length - 1] : null);
+      performerCache.set(key, names);
+    };
+
+    for (const d of proposedDrafts) {
+      computeForDraft(d);
+    }
+
+    return { childrenByParentKey, dueCache, performerCache };
+  }, [proposedDrafts]);
 
   const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -104,7 +165,7 @@ export function FloatingProjectAiDock({
                 )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {aiHistory.length > 0 && (
+                {(aiHistory.length > 0 || Boolean(conversationSummary?.turnCount)) && (
                   <button
                     type="button"
                     onClick={onClearHistory}
@@ -185,90 +246,115 @@ export function FloatingProjectAiDock({
                   </div>
 
                   <div className="space-y-2">
-                    {proposedDrafts.map((draft) => (
-                      <div
-                        key={draft.id}
-                        className={cn(
-                          'flex flex-col gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:flex-row sm:items-center sm:justify-between',
-                          draft.depth === 1 && 'ml-4',
-                          draft.depth === 2 && 'ml-8',
-                        )}
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          {draft.parentTitle && (
-                            <p className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                              {draft.depth === 2 ? 'Sub-subtask' : 'Subtask'} of {draft.parentTitle}
-                            </p>
+                    {proposedDrafts.map((draft) => {
+                      const titleKey = draft.title.trim().toLowerCase();
+                      const isParentDraft = (draftRollups.childrenByParentKey.get(titleKey)?.length ?? 0) > 0;
+                      const effectiveDue = isParentDraft
+                        ? draftRollups.dueCache.get(titleKey) ?? null
+                        : draft.dueDate ?? null;
+                      const inheritedPerformers = isParentDraft
+                        ? draftRollups.performerCache.get(titleKey) ?? []
+                        : [];
+
+                      return (
+                        <div
+                          key={draft.id}
+                          className={cn(
+                            'flex flex-col gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:flex-row sm:items-center sm:justify-between',
+                            draft.depth === 1 && 'ml-4',
+                            draft.depth === 2 && 'ml-8',
                           )}
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                              {draft.title}
-                            </span>
-                            {draft.roleTag && (
-                              <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                                {draft.roleTag}
-                              </span>
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            {draft.parentTitle && (
+                              <p className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                                {draft.depth === 2 ? 'Sub-subtask' : 'Subtask'} of {draft.parentTitle}
+                              </p>
                             )}
-                          </div>
-                          {draft.description && (
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {draft.description}
-                            </p>
-                          )}
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {draft.reason}
-                          </p>
-                          {(draft.dueDate || (draft.dependsOnTitles && draft.dependsOnTitles.length > 0)) && (
-                            <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                              {draft.dueDate && (
-                                <span className="inline-flex items-center gap-1 tabular-nums">
-                                  <Calendar className="h-3 w-3" />
-                                  Due {draft.dueDate}
-                                </span>
-                              )}
-                              {draft.dependsOnTitles && draft.dependsOnTitles.length > 0 && (
-                                <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                                  <Lock className="h-3 w-3" />
-                                  After: {draft.dependsOnTitles.join(', ')}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                                {draft.title}
+                              </span>
+                              {draft.roleTag && (
+                                <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                                  {draft.roleTag}
                                 </span>
                               )}
                             </div>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <select
-                            aria-label={`Assign ${draft.title}`}
-                            value={draft.assigneeMemberId ?? ''}
-                            onChange={(e) => onUpdateDraftAssignee(draft.id, e.target.value)}
-                            className="h-8 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs text-slate-800 dark:text-slate-200"
-                          >
-                            <option value="">Unassigned</option>
-                            {candidates.map((c) => (
-                              <option key={c.memberId} value={c.memberId}>
-                                {c.name} ({c.workloadPct}% {getWorkloadLabel(c.workloadStatus)})
-                              </option>
-                            ))}
-                          </select>
-                          <span
-                            className={cn(
-                              'text-xs font-semibold tabular-nums',
-                              workloadTextColor(draft.assigneeWorkloadStatus),
+                            {draft.description && (
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                {draft.description}
+                              </p>
                             )}
-                          >
-                            {draft.assigneeWorkloadPct}%
-                          </span>
-                          <button
-                            type="button"
-                            aria-label="Remove proposed task"
-                            onClick={() => onRemoveDraft(draft.id)}
-                            className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {draft.reason}
+                            </p>
+                            {(effectiveDue || (draft.dependsOnTitles && draft.dependsOnTitles.length > 0)) && (
+                              <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                                {effectiveDue && (
+                                  <span className="inline-flex items-center gap-1 tabular-nums">
+                                    <Calendar className="h-3 w-3" />
+                                    Due {effectiveDue}
+                                    {isParentDraft ? ' (from subtasks)' : ''}
+                                  </span>
+                                )}
+                                {draft.dependsOnTitles && draft.dependsOnTitles.length > 0 && (
+                                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                                    <Lock className="h-3 w-3" />
+                                    After: {draft.dependsOnTitles.join(', ')}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isParentDraft ? (
+                              <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                                <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                <span>
+                                  {inheritedPerformers.length > 0
+                                    ? `Performers: ${inheritedPerformers.join(', ')}`
+                                    : 'Performers: From subtasks'}
+                                </span>
+                              </span>
+                            ) : (
+                              <>
+                                <select
+                                  aria-label={`Assign ${draft.title}`}
+                                  value={draft.assigneeMemberId ?? ''}
+                                  onChange={(e) => onUpdateDraftAssignee(draft.id, e.target.value)}
+                                  className="h-8 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs text-slate-800 dark:text-slate-200"
+                                >
+                                  <option value="">Unassigned</option>
+                                  {candidates.map((c) => (
+                                    <option key={c.memberId} value={c.memberId}>
+                                      {c.name} ({c.workloadPct}% {getWorkloadLabel(c.workloadStatus)})
+                                    </option>
+                                  ))}
+                                </select>
+                                <span
+                                  className={cn(
+                                    'text-xs font-semibold tabular-nums',
+                                    workloadTextColor(draft.assigneeWorkloadStatus),
+                                  )}
+                                >
+                                  {draft.assigneeWorkloadPct}%
+                                </span>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              aria-label="Remove proposed task"
+                              onClick={() => onRemoveDraft(draft.id)}
+                              className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -323,6 +409,14 @@ export function FloatingProjectAiDock({
                   <Sparkles className="h-3.5 w-3.5" />
                   Project AI
                 </span>
+                {conversationSummary && conversationSummary.turnCount > 0 && (
+                  <span
+                    className="hidden md:inline-block truncate text-[11px] text-slate-400 dark:text-slate-500 max-w-[180px]"
+                    title={`Memory (${conversationSummary.turnCount} turns): ${conversationSummary.recentTopic}`}
+                  >
+                    · {conversationSummary.turnCount} turn{conversationSummary.turnCount === 1 ? '' : 's'} remembered
+                  </span>
+                )}
                 <VoiceMicButton
                   compact
                   onTranscript={(spoken) =>

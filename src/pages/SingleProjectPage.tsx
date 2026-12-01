@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Trash2,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/Button';
@@ -27,7 +28,13 @@ import { cn } from '../components/ui/cn';
 import { FloatingProjectAiDock, type ProjectAiChatTurn } from '../components/FloatingProjectAiDock';
 import { VoiceMicButton } from '../components/VoiceMicButton';
 import { useTrackFlow } from '../context/TrackFlowContext';
-import type { AiProjectTaskDraft, ProjectTask, TaskPriority, WorkloadStatus } from '../types/trackflow';
+import type {
+  AiProjectTaskDraft,
+  ProjectAiConversationSummary,
+  ProjectTask,
+  TaskPriority,
+  WorkloadStatus,
+} from '../types/trackflow';
 import { buildProjectCandidates, getWorkloadLabel } from '../utils/workload';
 import {
   canAdminAcceptProjectTask,
@@ -109,6 +116,7 @@ export function SingleProjectPage() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiHistory, setAiHistory] = useState<ProjectAiChatTurn[]>([]);
+  const [conversationSummary, setConversationSummary] = useState<ProjectAiConversationSummary | null>(null);
   const [proposedDrafts, setProposedDrafts] = useState<AiProjectTaskDraft[]>([]);
   const [isConfirmingDrafts, setIsConfirmingDrafts] = useState(false);
 
@@ -129,6 +137,34 @@ export function SingleProjectPage() {
     () => (project ? projectMessagesByProject[project.id] ?? [] : []),
     [project, projectMessagesByProject],
   );
+
+  useEffect(() => {
+    if (!project?.id) {
+      setConversationSummary(null);
+      return;
+    }
+    try {
+      const saved = window.localStorage.getItem(`trackflow_ai_summary_${project.id}`);
+      setConversationSummary(saved ? (JSON.parse(saved) as ProjectAiConversationSummary) : null);
+    } catch {
+      setConversationSummary(null);
+    }
+  }, [project?.id]);
+
+  const persistConversationSummary = (next: ProjectAiConversationSummary | null) => {
+    setConversationSummary(next);
+    if (!project?.id) return;
+    try {
+      const storageKey = `trackflow_ai_summary_${project.id}`;
+      if (next) {
+        window.localStorage.setItem(storageKey, JSON.stringify(next));
+      } else {
+        window.localStorage.removeItem(storageKey);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   const candidates = useMemo(() => {
     return buildProjectCandidates({
@@ -274,11 +310,12 @@ export function SingleProjectPage() {
   const handleSaveTaskEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingTask || !editTitle.trim()) return;
+    const editingHasChildren = Boolean(metaById[editingTask.id]?.hasChildren);
     await updateProjectTask(project.id, editingTask.id, {
       title: editTitle.trim(),
       description: editDesc.trim(),
       priority: editPriority,
-      dueDate: editDueDate.trim() || null,
+      ...(editingHasChildren ? {} : { dueDate: editDueDate.trim() || null }),
       dependsOnTaskIds: editDependsOnIds.filter((id) => id !== editingTask.id),
     });
     toast.success('Task updated.');
@@ -310,6 +347,7 @@ export function SingleProjectPage() {
     ]);
 
     try {
+      const taskTitleById = new Map(tasks.map((t) => [t.id, t.title]));
       const res = await fetch('/api/ai/project-planner', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -317,24 +355,44 @@ export function SingleProjectPage() {
           message: queryText,
           projectName: project.name,
           projectDescription: project.description,
+          conversationSummary,
           members: candidates,
           existingTasks: tasks.map((t) => ({
             title: t.title,
+            parentTitle: t.parentTaskId ? taskTitleById.get(t.parentTaskId) ?? null : null,
             status: t.status,
             depth: metaById[t.id]?.depth ?? 0,
-            assigneeName: t.assigneeName,
+            dueDate: metaById[t.id]?.effectiveDueDate ?? t.dueDate ?? null,
+            assigneeName:
+              metaById[t.id]?.inheritedPerformerNames.join(', ') || t.assigneeName || null,
           })),
         }),
       });
-      const data = (await res.json()) as {
+      const rawText = await res.text();
+      let data: {
         assistantMessage?: string;
         proposedTasks?: AiProjectTaskDraft[];
+        updatedSummary?: ProjectAiConversationSummary;
         error?: string;
-      };
+      } = {};
+      if (rawText.trim()) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          throw new Error(
+            res.ok
+              ? 'Project AI returned an unexpected response format. Please try asking again.'
+              : `Project AI could not finish that request right now (HTTP ${res.status}). Please try again.`,
+          );
+        }
+      }
       if (!res.ok) {
-        throw new Error(data.error || 'Project AI request failed.');
+        throw new Error(data.error || `Project AI request failed (HTTP ${res.status}).`);
       }
 
+      if (data.updatedSummary) {
+        persistConversationSummary(data.updatedSummary);
+      }
       const reply = data.assistantMessage || 'Prepared project task suggestions.';
       setAiHistory((prev) => [
         ...prev,
@@ -359,6 +417,16 @@ export function SingleProjectPage() {
     setIsConfirmingDrafts(true);
     try {
       await confirmProjectTaskDrafts(project.id, proposedDrafts);
+      const savedTitles = proposedDrafts.map((d) => d.title);
+      if (conversationSummary) {
+        persistConversationSummary({
+          ...conversationSummary,
+          lastCreatedTaskTitles: Array.from(
+            new Set([...conversationSummary.lastCreatedTaskTitles, ...savedTitles]),
+          ).slice(-8),
+          updatedAt: new Date().toISOString(),
+        });
+      }
       toast.success(`Added ${proposedDrafts.length} task${proposedDrafts.length === 1 ? '' : 's'} to ${project.name}.`);
       setProposedDrafts([]);
     } catch {
@@ -811,6 +879,12 @@ export function SingleProjectPage() {
                               )}
                               {meta?.dueInfo && (
                                 <span
+                                  data-testid={`task-due-${task.id}`}
+                                  title={
+                                    hasChildren
+                                      ? `Auto-inherited latest due date from ${childNoun}`
+                                      : undefined
+                                  }
                                   className={cn(
                                     'inline-flex items-center gap-1 text-xs tabular-nums',
                                     meta.dueInfo.tone === 'overdue'
@@ -822,6 +896,11 @@ export function SingleProjectPage() {
                                 >
                                   <Calendar className="h-3 w-3" />
                                   {meta.dueInfo.label}
+                                  {hasChildren && (
+                                    <span className="text-[11px] font-normal text-slate-400 dark:text-slate-500">
+                                      (from {childNoun})
+                                    </span>
+                                  )}
                                 </span>
                               )}
                             </div>
@@ -883,26 +962,51 @@ export function SingleProjectPage() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 pl-8 sm:pl-0 shrink-0 max-w-full">
-                          {isAdmin ? (
-                            <select
-                              aria-label={`Assignee for ${task.title}`}
-                              value={task.assigneeMemberId ?? ''}
-                              onChange={(e) => void handleReassignTask(task.id, e.target.value)}
-                              className="h-8 max-w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-2 text-xs text-slate-700 dark:text-slate-200"
+                          {hasChildren ? (
+                            <span
+                              data-testid={`task-performers-${task.id}`}
+                              title={`Inherited automatically from ${childNoun}`}
+                              className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300"
                             >
-                              <option value="">Unassigned</option>
-                              {candidates.map((c) => (
-                                <option key={c.memberId} value={c.memberId}>
-                                  {c.name} ({c.workloadPct}% {getWorkloadLabel(c.workloadStatus)})
-                                </option>
-                              ))}
-                            </select>
+                              <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                              <span>
+                                {meta && meta.inheritedPerformerNames.length > 0
+                                  ? `Performers: ${meta.inheritedPerformerNames.join(', ')}`
+                                  : 'Performers: Assign in subtasks'}
+                              </span>
+                            </span>
+                          ) : isAdmin ? (
+                            <div
+                              data-testid={`task-performers-${task.id}`}
+                              className="inline-flex items-center gap-1.5 max-w-full min-w-0"
+                            >
+                              <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                              <select
+                                aria-label={`Assignee for ${task.title}`}
+                                value={task.assigneeMemberId ?? ''}
+                                onChange={(e) => void handleReassignTask(task.id, e.target.value)}
+                                className="h-8 max-w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-2 text-xs text-slate-700 dark:text-slate-200"
+                              >
+                                <option value="">Unassigned</option>
+                                {candidates.map((c) => (
+                                  <option key={c.memberId} value={c.memberId}>
+                                    {c.name} ({c.workloadPct}% {getWorkloadLabel(c.workloadStatus)})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                           ) : (
-                            <span className="text-xs text-slate-600 dark:text-slate-300">
-                              {task.assigneeName
-                                ? `Assigned to ${task.assigneeName}${isAssignedToMe ? ' (You)' : ''}`
-                                : 'Unassigned'}
-                              {matchedCandidate ? ` · ${matchedCandidate.workloadPct}%` : ''}
+                            <span
+                              data-testid={`task-performers-${task.id}`}
+                              className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300"
+                            >
+                              <Users className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                              <span>
+                                {task.assigneeName
+                                  ? `Performer: ${task.assigneeName}${isAssignedToMe ? ' (You)' : ''}`
+                                  : 'Performer: Unassigned'}
+                                {matchedCandidate ? ` · ${matchedCandidate.workloadPct}%` : ''}
+                              </span>
                             </span>
                           )}
 
@@ -1039,6 +1143,7 @@ export function SingleProjectPage() {
               aiLoading={aiLoading}
               aiError={aiError}
               aiHistory={aiHistory}
+              conversationSummary={conversationSummary}
               proposedDrafts={proposedDrafts}
               isConfirmingDrafts={isConfirmingDrafts}
               candidates={candidates}
@@ -1049,7 +1154,11 @@ export function SingleProjectPage() {
               onRemoveDraft={(draftId) =>
                 setProposedDrafts((prev) => prev.filter((d) => d.id !== draftId))
               }
-              onClearHistory={() => setAiHistory([])}
+              onClearHistory={() => {
+                setAiHistory([]);
+                setAiError(null);
+                persistConversationSummary(null);
+              }}
             />
           )}
         </div>
@@ -1388,6 +1497,9 @@ export function SingleProjectPage() {
                   value={manualDueDate}
                   onChange={(e) => setManualDueDate(e.target.value)}
                 />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Due dates and performers are set on standalone/leaf tasks; parents inherit them automatically from subtasks.
+                </p>
               </div>
 
               <div className="space-y-1.5">
@@ -1492,18 +1604,44 @@ export function SingleProjectPage() {
                     <option value="low">Low</option>
                   </select>
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="edit-due">
-                    Due Date
-                  </label>
-                  <Input
-                    id="edit-due"
-                    type="date"
-                    value={editDueDate}
-                    onChange={(e) => setEditDueDate(e.target.value)}
-                  />
-                </div>
+                {editingTask && metaById[editingTask.id]?.hasChildren ? (
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Due Date (Inherited)
+                    </span>
+                    <div
+                      data-testid="edit-parent-due-readonly"
+                      className="flex h-10 items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-3 text-xs text-slate-600 dark:text-slate-300 tabular-nums"
+                    >
+                      {metaById[editingTask.id]?.effectiveDueDate
+                        ? `${metaById[editingTask.id].effectiveDueDate} (latest subtask)`
+                        : 'Inherited from subtasks'}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300" htmlFor="edit-due">
+                      Due Date
+                    </label>
+                    <Input
+                      id="edit-due"
+                      type="date"
+                      value={editDueDate}
+                      onChange={(e) => setEditDueDate(e.target.value)}
+                    />
+                  </div>
+                )}
               </div>
+              {editingTask && metaById[editingTask.id]?.hasChildren && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Performers inherited from subtasks:{' '}
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    {metaById[editingTask.id].inheritedPerformerNames.length > 0
+                      ? metaById[editingTask.id].inheritedPerformerNames.join(', ')
+                      : 'Assign performers on subtasks'}
+                  </span>
+                </p>
+              )}
               {editingTask && tasks.filter((t) => t.id !== editingTask.id).length > 0 && (
                 <div className="space-y-1.5">
                   <p className="text-xs font-medium text-slate-700 dark:text-slate-300">

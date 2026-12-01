@@ -35,8 +35,13 @@ export function computePersonWorkload(params: {
 }): PersonWorkloadSummary {
   const { person, allProjectTasks, publicProfilesById } = params;
   const linkedProfile = person.linkedUserId && publicProfilesById ? publicProfilesById[person.linkedUserId] : undefined;
+  const parentTaskIds = new Set<string>();
+  for (const t of allProjectTasks) {
+    if (t.parentTaskId) parentTaskIds.add(t.parentTaskId);
+  }
 
   const projectTaskCount = allProjectTasks.filter((task) => {
+    if (parentTaskIds.has(task.id)) return false;
     if (task.status !== 'todo') return false;
     if (person.linkedUserId && task.assigneeLinkedUserId === person.linkedUserId) return true;
     return (task.assigneeName ?? '').trim().toLowerCase() === person.name.trim().toLowerCase();
@@ -82,8 +87,13 @@ export function computeSelfWorkload(params: {
   workloadStatus: WorkloadStatus;
 } {
   const personalActiveCount = params.personalTasks.filter((t) => t.status === 'active').length;
+  const parentTaskIds = new Set<string>();
+  for (const t of params.allProjectTasks) {
+    if (t.parentTaskId) parentTaskIds.add(t.parentTaskId);
+  }
   const projectActiveCount = params.allProjectTasks.filter(
     (t) =>
+      !parentTaskIds.has(t.id) &&
       t.status === 'todo' &&
       (t.assigneeLinkedUserId === params.userId ||
         (t.assigneeName ?? '').trim().toLowerCase() === params.userName.trim().toLowerCase()),

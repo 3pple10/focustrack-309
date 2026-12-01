@@ -14,6 +14,7 @@ import {
 import type {
   AiOrganizedTaskDraft,
   AiProjectTaskDraft,
+  ProjectAiConversationSummary,
   TaskDepth,
   TaskPriority,
   WorkloadStatus,
@@ -74,7 +75,20 @@ function parseJsonSafely<T>(rawText: string | undefined, fallback: T): T {
     .replace(/\s*```$/i, '')
     .trim();
   if (!cleaned) return fallback;
-  return JSON.parse(cleaned) as T;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
+      } catch {
+        return fallback;
+      }
+    }
+    return fallback;
+  }
 }
 
 async function generateWithRetry(
@@ -83,8 +97,8 @@ async function generateWithRetry(
 ): Promise<{ response: GenerateContentResponse; modelUsed: string; latencyMs: number }> {
   const startedAt = Date.now();
   const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 25000 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 25000 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 15000 },
   ];
 
   let lastError: unknown;
@@ -352,7 +366,7 @@ async function startServer() {
     }
   });
 
-  // Feature 3: Collaborative Project AI Chatbot (Bangla, English, Hindi + Lowest-Workload Auto-Assign)
+  // Feature 3: Collaborative Project AI Chatbot (Bangla, English, Hindi + Lowest-Workload Auto-Assign + Memory)
   app.post('/api/ai/project-planner', async (req, res) => {
     try {
       const body = req.body ?? {};
@@ -379,7 +393,35 @@ async function startServer() {
         })
         .filter((c: AssigneeCandidate) => c.memberId.length > 0);
 
-      const existingTasks = Array.isArray(body.existingTasks) ? body.existingTasks.slice(0, 30) : [];
+      const rawExisting = Array.isArray(body.existingTasks) ? body.existingTasks.slice(0, 60) : [];
+      const existingTasks = rawExisting
+        .filter((et: unknown): et is Record<string, unknown> => Boolean(et && typeof et === 'object'))
+        .map((et: Record<string, unknown>) => ({
+          title: String(et.title ?? '').trim().slice(0, 140),
+          parentTitle: et.parentTitle ? String(et.parentTitle).trim().slice(0, 140) : null,
+          depth: Number(et.depth ?? 0) === 2 ? 2 : Number(et.depth ?? 0) === 1 ? 1 : 0,
+          status: String(et.status ?? 'todo'),
+          dueDate: et.dueDate ? String(et.dueDate).slice(0, 10) : null,
+          assigneeName: et.assigneeName ? String(et.assigneeName).slice(0, 80) : null,
+        }))
+        .filter((et: { title: string }) => et.title.length > 0);
+
+      const rawSummary =
+        body.conversationSummary && typeof body.conversationSummary === 'object'
+          ? (body.conversationSummary as Partial<ProjectAiConversationSummary>)
+          : null;
+      const previousSummary: ProjectAiConversationSummary | null = rawSummary
+        ? {
+            projectGoal: String(rawSummary.projectGoal ?? '').trim().slice(0, 160),
+            recentTopic: String(rawSummary.recentTopic ?? '').trim().slice(0, 140),
+            decisionsAndPreferences: String(rawSummary.decisionsAndPreferences ?? '').trim().slice(0, 220),
+            lastCreatedTaskTitles: Array.isArray(rawSummary.lastCreatedTaskTitles)
+              ? rawSummary.lastCreatedTaskTitles.map((t) => String(t).trim()).filter(Boolean).slice(0, 10)
+              : [],
+            turnCount: typeof rawSummary.turnCount === 'number' ? Math.max(0, rawSummary.turnCount) : 0,
+            updatedAt: String(rawSummary.updatedAt ?? ''),
+          }
+        : null;
 
       if (!message) {
         res.status(400).json({ error: 'Please write or speak a message to the project AI.' });
@@ -389,25 +431,25 @@ async function startServer() {
       const todayIsoDate = new Date().toISOString().slice(0, 10);
       const ai = getGeminiClient();
       const systemInstruction = [
-        'You are TrackFlow Project AI inside a collaborative GTD (Getting Things Done) workspace. You understand Bangla (বাংলা/Banglish), English, and Hindi (हिन्दी/Hinglish).',
-        'Your job is to break down project goals into clear, sequenced GTD tasks with dependencies, realistic day-limit deadlines (dueDate YYYY-MM-DD), and the BEST team member assigned for Admin confirmation.',
-        'CRITICAL GTD & ASSIGNMENT RULES:',
-        '1. Prefer people whose Workload is LOWER: Free (0-40%) FIRST, then Medium (41-70%), and avoid Busy (71%+) whenever Free or Medium members exist.',
-        '2. Match the requested role and member Profile skills (roleTitle + skills) among lower-workload people.',
-        '3. Sequence work using GTD logic: put foundational/no-dependency tasks first with earlier dueDate (starting from today), and put dependent follow-up tasks later with dependsOnTitles referencing the exact prerequisite task title(s) from this plan or existingTasks.',
-        '4. Set dueDate in "YYYY-MM-DD" format relative to today (e.g., 1 to 10 days out depending on sequence), or "" if not applicable.',
-        '5. If the user asks a general question about the project without requesting new tasks, return proposedTasks=[] and answer clearly in assistantMessage.',
-        '6. When breaking down structured deliverables (e.g., a Report with Title/Description/Sections), you MAY structure a 3-level hierarchy: depth=0 (Main Task, parentTitle=""), depth=1 (Subtask of a depth-0 task, parentTitle=<exact title of depth-0 parent>), and depth=2 (Sub-subtask of a depth-1 subtask, parentTitle=<exact title of depth-1 parent>). STRICTLY NEVER exceed depth=2.',
-        '7. Reply in the EXACT language the user used.',
-        '8. Always choose assigneeMemberId strictly from the provided Project Members list (or "" if no members exist).',
+        'You are TrackFlow Project AI inside a collaborative GTD (Getting Things Done) workspace. You understand English, Bangla (বাংলা/Banglish), and Hindi (हिन्दी/Hinglish).',
+        'Your job is to plan single or multiple tasks/subtasks with realistic day-limit deadlines (dueDate YYYY-MM-DD), non-circular dependencies, and optimal lowest-workload assignments for Admin confirmation.',
+        'CRITICAL RULES:',
+        '1. LANGUAGE: Reply strictly in the language of the CURRENT User Request ONLY (e.g., if User Request is in English, assistantMessage, task titles, descriptions, and summaryUpdate MUST be in English even if Existing Tasks contain Bangla or Hindi). Only reply in Bangla/Hindi when User Request itself is written in Bangla/Hindi.',
+        '2. CONVERSATION MEMORY & EXISTING TASKS: Use Previous Conversation Summary + All Existing Tasks for continuity. Support adding one task, multiple independent tasks, adding subtasks under an EXISTING depth-0 or depth-1 task (set parentTitle to its exact title), or creating a new parent with 1 to 15+ subtasks.',
+        '3. LEVEL 0->1->2 HIERARCHY & PARENT ROLLUPS: depth=0 (Main Task, parentTitle=""), depth=1 (Subtask of a depth-0 task), depth=2 (Sub-subtask of a depth-1 subtask). STRICTLY NEVER exceed depth=2. When a task has child subtasks, set assigneeMemberId="" on the parent container — only leaf tasks get performers and manual dueDates; parents inherit performers & latest dueDate from their babies.',
+        '4. NO PARENT-CHILD DEADLOCK: STRICTLY NEVER include a task\'s own parentTitle or any ancestor title inside its dependsOnTitles (subtasks naturally roll up to their parent). dependsOnTitles may only reference sibling steps or other prerequisite tasks.',
+        '5. WORKLOAD & SKILLS: For leaf tasks, prefer Free (0-40%) members FIRST, then Medium (41-70%), avoiding Busy (71%+) when possible, and match Profile roleTitle/skills.',
+        '6. CONCISE SCHEMA OUTPUT: Keep description under 90 chars and reason under 65 chars so even large multi-subtask plans (10+ tasks) stay crisp and fast.',
+        '7. SUMMARY UPDATE: Return summaryUpdate with 3 concise strings capturing this turn: projectGoal (<=120 chars), recentTopic (<=100 chars), decisionsAndPreferences (<=160 chars).',
       ].join('\n');
 
       const prompt = [
         `Today's date: ${todayIsoDate}`,
         `Project: ${projectName}`,
         `Description: ${projectDescription || 'None'}`,
+        `Previous Conversation Summary: ${previousSummary ? JSON.stringify(previousSummary) : 'None (first turn)'}`,
         `Project Members (with Profile skills & live Workload %): ${JSON.stringify(candidates)}`,
-        `Existing Tasks: ${JSON.stringify(existingTasks)}`,
+        `All Existing Tasks (${existingTasks.length}): ${JSON.stringify(existingTasks)}`,
         `User Request: ${message}`,
       ].join('\n');
 
@@ -420,6 +462,15 @@ async function startServer() {
             type: Type.OBJECT,
             properties: {
               assistantMessage: { type: Type.STRING },
+              summaryUpdate: {
+                type: Type.OBJECT,
+                properties: {
+                  projectGoal: { type: Type.STRING },
+                  recentTopic: { type: Type.STRING },
+                  decisionsAndPreferences: { type: Type.STRING },
+                },
+                required: ['projectGoal', 'recentTopic', 'decisionsAndPreferences'],
+              },
               proposedTasks: {
                 type: Type.ARRAY,
                 items: {
@@ -454,99 +505,205 @@ async function startServer() {
                 },
               },
             },
-            required: ['assistantMessage', 'proposedTasks'],
+            required: ['assistantMessage', 'summaryUpdate', 'proposedTasks'],
           },
         },
       });
 
       const parsed = parseJsonSafely<{
         assistantMessage?: string;
+        summaryUpdate?: {
+          projectGoal?: string;
+          recentTopic?: string;
+          decisionsAndPreferences?: string;
+        };
         proposedTasks?: Array<Record<string, unknown>>;
       }>(response.text, {});
 
-      const pendingAssignmentsCount: Record<string, number> = {};
       const depthByTitle = new Map<string, TaskDepth>();
+      const parentTitleByTitle = new Map<string, string | null>();
       for (const et of existingTasks) {
-        if (et && typeof et === 'object' && 'title' in et) {
-          const t = String((et as { title?: unknown }).title ?? '').trim().toLowerCase();
-          const rawD = Number((et as { depth?: unknown }).depth ?? 0);
-          if (t) depthByTitle.set(t, rawD === 2 ? 2 : rawD === 1 ? 1 : 0);
-        }
+        const key = et.title.toLowerCase();
+        depthByTitle.set(key, et.depth as TaskDepth);
+        parentTitleByTitle.set(key, et.parentTitle ? et.parentTitle.toLowerCase() : null);
       }
 
+      // Pass 1: Normalize hierarchy, strip parent/ancestor deadlocks from dependsOnTitles, keep raw AI choice
       const rawProposed = Array.isArray(parsed.proposedTasks) ? parsed.proposedTasks : [];
-      const proposedTasks: AiProjectTaskDraft[] = rawProposed
-        .map((item, idx): AiProjectTaskDraft | null => {
+      const intermediate = rawProposed
+        .map((item, idx) => {
           const title = String(item.title ?? '').trim().slice(0, 240);
           if (!title) return null;
-          const roleTag = String(item.roleTag ?? 'General').trim().slice(0, 60);
-          const aiAssigneeId = String(item.assigneeMemberId ?? '').trim();
-          const aiCandidate = candidates.find((c) => c.memberId === aiAssigneeId) ?? null;
-
-          // Enforce low-workload preference deterministically
-          const bestFreeCandidate = pickBestAssigneeByWorkload({
-            roleTag,
-            taskTitle: title,
-            candidates,
-            pendingAssignmentsCount,
-          });
-
-          // Use AI's choice only if it's already Free/lowest tier, otherwise override with lower-workload pick
-          let chosen = aiCandidate;
-          if (!chosen || (bestFreeCandidate && chosen.workloadStatus === 'busy' && bestFreeCandidate.workloadStatus !== 'busy')) {
-            chosen = bestFreeCandidate;
-          }
-          if (chosen) {
-            pendingAssignmentsCount[chosen.memberId] = (pendingAssignmentsCount[chosen.memberId] ?? 0) + 1;
-          }
-
-          const workloadPct = chosen?.workloadPct ?? 0;
-          const workloadStatus: WorkloadStatus = chosen?.workloadStatus ?? 'free';
-          const rawDueDate = typeof item.dueDate === 'string' ? item.dueDate.trim().slice(0, 20) : '';
-          const validDueDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDueDate) ? rawDueDate : null;
-          const dependsOnTitles = Array.isArray(item.dependsOnTitles)
-            ? item.dependsOnTitles.map((d) => String(d).trim()).filter(Boolean).slice(0, 5)
-            : [];
+          const titleKey = title.toLowerCase();
 
           let rawParentTitle = typeof item.parentTitle === 'string' ? item.parentTitle.trim().slice(0, 240) : '';
-          if (rawParentTitle.toLowerCase() === title.toLowerCase()) rawParentTitle = '';
+          if (rawParentTitle.toLowerCase() === titleKey) rawParentTitle = '';
           let depth: TaskDepth = 0;
           if (rawParentTitle) {
             const parentDepth = depthByTitle.get(rawParentTitle.toLowerCase());
-            if (parentDepth === undefined) {
-              // Parent is unknown or ordered later; promote cleanly to depth 0 if missing
-              rawParentTitle = '';
-              depth = 0;
-            } else if (parentDepth >= 2) {
-              // Strict Level 2 cap: cannot attach under a Level 2 task
+            if (parentDepth === undefined || parentDepth >= 2) {
               rawParentTitle = '';
               depth = 0;
             } else {
               depth = (parentDepth + 1) as TaskDepth;
             }
           }
-          depthByTitle.set(title.toLowerCase(), depth);
+          depthByTitle.set(titleKey, depth);
+          parentTitleByTitle.set(titleKey, rawParentTitle ? rawParentTitle.toLowerCase() : null);
+
+          // Collect full ancestor title chain so neither parent nor grandparent can appear in dependsOnTitles
+          const ancestorKeys = new Set<string>([titleKey]);
+          let currP = rawParentTitle ? rawParentTitle.toLowerCase() : null;
+          while (currP && !ancestorKeys.has(currP)) {
+            ancestorKeys.add(currP);
+            currP = parentTitleByTitle.get(currP) ?? null;
+          }
+
+          const rawDueDate = typeof item.dueDate === 'string' ? item.dueDate.trim().slice(0, 20) : '';
+          const validDueDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDueDate) ? rawDueDate : null;
+          const dependsOnTitles = Array.isArray(item.dependsOnTitles)
+            ? item.dependsOnTitles
+                .map((d) => String(d).trim())
+                .filter((d) => d.length > 0 && !ancestorKeys.has(d.toLowerCase()))
+                .slice(0, 5)
+            : [];
 
           return {
+            idx,
             id: `draft_prj_${Date.now()}_${idx}`,
             title,
             description: String(item.description ?? '').trim().slice(0, 500),
-            roleTag,
+            roleTag: String(item.roleTag ?? 'General').trim().slice(0, 60),
             priority: normalizePriority(item.priority),
             dueDate: validDueDate,
             dependsOnTitles,
             parentTitle: rawParentTitle || null,
             depth,
-            assigneeMemberId: chosen?.memberId ?? null,
-            assigneeName: chosen?.name ?? null,
-            assigneeWorkloadPct: workloadPct,
-            assigneeWorkloadStatus: workloadStatus,
-            reason:
-              String(item.reason ?? '').trim().slice(0, 200) ||
-              (chosen ? `Assigned to ${chosen.name} (${workloadPct}% ${workloadStatus})` : 'Unassigned'),
+            aiAssigneeId: String(item.assigneeMemberId ?? '').trim(),
+            rawReason: String(item.reason ?? '').trim().slice(0, 200),
           };
         })
-        .filter((t): t is AiProjectTaskDraft => t !== null);
+        .filter((d): d is NonNullable<typeof d> => d !== null);
+
+      const parentKeysInBatch = new Set(
+        intermediate.map((d) => d.parentTitle?.toLowerCase()).filter((v): v is string => Boolean(v)),
+      );
+
+      // Pass 2: Assign only LEAF drafts by lowest workload; parents remain unassigned & inherit bottom-up
+      const pendingAssignmentsCount: Record<string, number> = {};
+      const proposedTasks: AiProjectTaskDraft[] = intermediate.map((item) => {
+        const isParentInBatch = parentKeysInBatch.has(item.title.toLowerCase());
+        if (isParentInBatch) {
+          return {
+            id: item.id,
+            title: item.title,
+            description: item.description,
+            roleTag: item.roleTag,
+            priority: item.priority,
+            dueDate: item.dueDate,
+            dependsOnTitles: item.dependsOnTitles,
+            parentTitle: item.parentTitle,
+            depth: item.depth,
+            assigneeMemberId: null,
+            assigneeName: null,
+            assigneeWorkloadPct: 0,
+            assigneeWorkloadStatus: 'free',
+            reason: 'Inherits performers & latest due date from subtasks',
+          };
+        }
+
+        const aiCandidate = candidates.find((c) => c.memberId === item.aiAssigneeId) ?? null;
+        const bestFreeCandidate = pickBestAssigneeByWorkload({
+          roleTag: item.roleTag,
+          taskTitle: item.title,
+          candidates,
+          pendingAssignmentsCount,
+        });
+
+        let chosen = aiCandidate;
+        if (!chosen || (bestFreeCandidate && chosen.workloadStatus === 'busy' && bestFreeCandidate.workloadStatus !== 'busy')) {
+          chosen = bestFreeCandidate;
+        }
+        if (chosen) {
+          pendingAssignmentsCount[chosen.memberId] = (pendingAssignmentsCount[chosen.memberId] ?? 0) + 1;
+        }
+        const workloadPct = chosen?.workloadPct ?? 0;
+        const workloadStatus: WorkloadStatus = chosen?.workloadStatus ?? 'free';
+
+        return {
+          id: item.id,
+          title: item.title,
+          description: item.description,
+          roleTag: item.roleTag,
+          priority: item.priority,
+          dueDate: item.dueDate,
+          dependsOnTitles: item.dependsOnTitles,
+          parentTitle: item.parentTitle,
+          depth: item.depth,
+          assigneeMemberId: chosen?.memberId ?? null,
+          assigneeName: chosen?.name ?? null,
+          assigneeWorkloadPct: workloadPct,
+          assigneeWorkloadStatus: workloadStatus,
+          reason:
+            item.rawReason ||
+            (chosen ? `Assigned to ${chosen.name} (${workloadPct}% ${workloadStatus})` : 'Unassigned'),
+        };
+      });
+
+      // Pass 3: Roll up child drafts bottom-up (depth 2 -> 1 -> 0) onto parent drafts in batch preview
+      const draftsByDepthDesc = [...proposedTasks].sort((a, b) => (b.depth ?? 0) - (a.depth ?? 0));
+      const childrenByParentKey = new Map<string, AiProjectTaskDraft[]>();
+      for (const draft of proposedTasks) {
+        const pk = draft.parentTitle?.toLowerCase();
+        if (pk) {
+          const list = childrenByParentKey.get(pk) ?? [];
+          list.push(draft);
+          childrenByParentKey.set(pk, list);
+        }
+      }
+      for (const draft of draftsByDepthDesc) {
+        const children = childrenByParentKey.get(draft.title.toLowerCase()) ?? [];
+        if (children.length === 0) continue;
+        const dates = children
+          .map((c) => c.dueDate)
+          .filter((d): d is string => Boolean(d && /^\d{4}-\d{2}-\d{2}$/.test(d)))
+          .sort();
+        draft.dueDate = dates.length > 0 ? dates[dates.length - 1] : null;
+        const performerNames = Array.from(
+          new Set(
+            children
+              .flatMap((c) => (c.assigneeName ? c.assigneeName.split(',').map((s) => s.trim()) : []))
+              .filter(Boolean),
+          ),
+        );
+        draft.assigneeMemberId = null;
+        draft.assigneeName = performerNames.length > 0 ? performerNames.join(', ') : null;
+      }
+
+      const summaryNowIso = new Date().toISOString();
+      const recentTitles = Array.from(
+        new Set([
+          ...(previousSummary?.lastCreatedTaskTitles ?? []),
+          ...proposedTasks.slice(0, 6).map((t) => t.title),
+        ]),
+      ).slice(-8);
+
+      const updatedSummary: ProjectAiConversationSummary = {
+        projectGoal:
+          String(parsed.summaryUpdate?.projectGoal ?? '').trim().slice(0, 140) ||
+          previousSummary?.projectGoal ||
+          projectName,
+        recentTopic:
+          String(parsed.summaryUpdate?.recentTopic ?? '').trim().slice(0, 120) ||
+          message.slice(0, 100),
+        decisionsAndPreferences:
+          String(parsed.summaryUpdate?.decisionsAndPreferences ?? '').trim().slice(0, 200) ||
+          previousSummary?.decisionsAndPreferences ||
+          'GTD dependency sequencing with lowest-workload leaf assignments.',
+        lastCreatedTaskTitles: recentTitles,
+        turnCount: (previousSummary?.turnCount ?? 0) + 1,
+        updatedAt: summaryNowIso,
+      };
 
       res.setHeader('X-AI-Model', modelUsed);
       res.setHeader('X-AI-Latency-Ms', String(latencyMs));
@@ -555,9 +712,10 @@ async function startServer() {
           typeof parsed.assistantMessage === 'string' && parsed.assistantMessage.trim()
             ? parsed.assistantMessage.trim()
             : proposedTasks.length > 0
-            ? `Prepared ${proposedTasks.length} GTD-sequenced tasks matched to member skills and lower workload. Review and confirm to add.`
+            ? `Prepared ${proposedTasks.length} GTD-sequenced task${proposedTasks.length === 1 ? '' : 's'} with lowest-workload leaf assignments. Review and confirm to add.`
             : 'Checked your project details.',
         proposedTasks,
+        updatedSummary,
       });
     } catch (error) {
       const message = extractReadableError(error);

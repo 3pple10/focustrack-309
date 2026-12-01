@@ -28,11 +28,26 @@ export interface GtdTaskMeta {
   unblocksCount: number;
   gtdScore: number;
   dueInfo: DueDateUrgency | null;
+  effectiveDueDate: string | null;
+  inheritedPerformerNames: string[];
 }
 
 export interface ParentAutoStatusPatch {
   taskId: string;
   nextStatus: 'todo' | 'done';
+}
+
+export interface ParentRollupPatch {
+  taskId: string;
+  nextStatus: 'todo' | 'done';
+  nextDueDate: string | null;
+  clearAssignee: boolean;
+}
+
+export function normalizeIsoDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value.trim());
+  return match ? match[1] : null;
 }
 
 export function calculateCompletionPct(doneCount: number, totalCount: number): number {
@@ -45,15 +60,29 @@ export function formatCompletionPctLabel(doneCount: number, totalCount: number):
   return `${calculateCompletionPct(doneCount, totalCount)}%`;
 }
 
-export function computeParentAutoStatusUpdates(
-  tasksAfterLeafChange: Array<Pick<ProjectTask, 'id' | 'parentTaskId' | 'depth' | 'status'>>,
-): ParentAutoStatusPatch[] {
+export function computeParentAutoRollups(
+  tasksAfterLeafChange: Array<
+    Pick<
+      ProjectTask,
+      | 'id'
+      | 'parentTaskId'
+      | 'depth'
+      | 'status'
+      | 'dueDate'
+      | 'assigneeMemberId'
+      | 'assigneeName'
+      | 'assigneeLinkedUserId'
+    >
+  >,
+): ParentRollupPatch[] {
   const taskById = new Map(tasksAfterLeafChange.map((t) => [t.id, t]));
-  const childrenByParent = new Map<string, Array<Pick<ProjectTask, 'id' | 'parentTaskId' | 'depth' | 'status'>>>();
+  const childrenByParent = new Map<string, typeof tasksAfterLeafChange>();
   const statusById = new Map<string, ProjectTask['status']>();
+  const dueById = new Map<string, string | null>();
 
   for (const t of tasksAfterLeafChange) {
     statusById.set(t.id, t.status);
+    dueById.set(t.id, normalizeIsoDate(t.dueDate));
     const pid = t.parentTaskId ?? null;
     if (pid && pid !== t.id && taskById.has(pid)) {
       const list = childrenByParent.get(pid) ?? [];
@@ -62,25 +91,66 @@ export function computeParentAutoStatusUpdates(
     }
   }
 
-  // Evaluate deepest parents first (depth 2 -> 1 -> 0) so L2 completion cascades into L1 then L0 in one pass
+  // Evaluate deepest parents first (depth 2 -> 1 -> 0) so L2 rolls into L1 then L0 in one pass
   const parentNodes = tasksAfterLeafChange
     .filter((t) => (childrenByParent.get(t.id)?.length ?? 0) > 0)
     .sort((a, b) => getTaskDepth(b, taskById) - getTaskDepth(a, taskById));
 
-  const patches: ParentAutoStatusPatch[] = [];
+  const patches: ParentRollupPatch[] = [];
   for (const parent of parentNodes) {
     const children = childrenByParent.get(parent.id) ?? [];
     if (children.length === 0) continue;
+
     const allChildrenDone = children.every((c) => statusById.get(c.id) === 'done');
     const expectedStatus: 'todo' | 'done' = allChildrenDone ? 'done' : 'todo';
     const currentStatus = statusById.get(parent.id);
-    if (currentStatus !== expectedStatus) {
-      statusById.set(parent.id, expectedStatus);
-      patches.push({ taskId: parent.id, nextStatus: expectedStatus });
+
+    const childDates = children
+      .map((c) => dueById.get(c.id))
+      .filter((d): d is string => Boolean(d))
+      .sort();
+    const expectedDueDate = childDates.length > 0 ? childDates[childDates.length - 1] : null;
+    const currentDueDate = dueById.get(parent.id) ?? null;
+
+    const clearAssignee = Boolean(
+      parent.assigneeMemberId || parent.assigneeName || parent.assigneeLinkedUserId,
+    );
+
+    statusById.set(parent.id, expectedStatus);
+    dueById.set(parent.id, expectedDueDate);
+
+    if (
+      currentStatus !== expectedStatus ||
+      currentDueDate !== expectedDueDate ||
+      clearAssignee
+    ) {
+      patches.push({
+        taskId: parent.id,
+        nextStatus: expectedStatus,
+        nextDueDate: expectedDueDate,
+        clearAssignee,
+      });
     }
   }
 
   return patches;
+}
+
+export function computeParentAutoStatusUpdates(
+  tasksAfterLeafChange: Array<Pick<ProjectTask, 'id' | 'parentTaskId' | 'depth' | 'status'>>,
+): ParentAutoStatusPatch[] {
+  const statusById = new Map(tasksAfterLeafChange.map((t) => [t.id, t.status]));
+  return computeParentAutoRollups(
+    tasksAfterLeafChange.map((t) => ({
+      ...t,
+      dueDate: null,
+      assigneeMemberId: null,
+      assigneeName: null,
+      assigneeLinkedUserId: null,
+    })),
+  )
+    .filter((p) => statusById.get(p.taskId) !== p.nextStatus)
+    .map((p) => ({ taskId: p.taskId, nextStatus: p.nextStatus }));
 }
 
 const PRIORITY_GTD_SCORE: Record<TaskPriority, number> = {
@@ -285,6 +355,56 @@ export function analyzeProjectTasksGTD(
     return visited.size;
   };
 
+  const effectiveDueCache = new Map<string, string | null>();
+  const getEffectiveDueDate = (taskId: string, trail = new Set<string>()): string | null => {
+    if (effectiveDueCache.has(taskId)) return effectiveDueCache.get(taskId) ?? null;
+    const node = taskById.get(taskId);
+    if (!node || trail.has(taskId)) return null;
+    trail.add(taskId);
+    const children = childrenByParent.get(taskId) ?? [];
+    let resolved: string | null = null;
+    if (children.length > 0) {
+      const childDates = children
+        .map((c) => getEffectiveDueDate(c.id, trail))
+        .filter((d): d is string => Boolean(d))
+        .sort();
+      resolved = childDates.length > 0 ? childDates[childDates.length - 1] : null;
+    } else {
+      resolved = normalizeIsoDate(node.dueDate);
+    }
+    effectiveDueCache.set(taskId, resolved);
+    return resolved;
+  };
+
+  const inheritedPerformersCache = new Map<string, string[]>();
+  const getInheritedPerformerNames = (taskId: string, trail = new Set<string>()): string[] => {
+    const cached = inheritedPerformersCache.get(taskId);
+    if (cached) return cached;
+    const node = taskById.get(taskId);
+    if (!node || trail.has(taskId)) return [];
+    trail.add(taskId);
+    const children = childrenByParent.get(taskId) ?? [];
+    let names: string[];
+    if (children.length > 0) {
+      const seen = new Set<string>();
+      names = [];
+      for (const child of children) {
+        for (const name of getInheritedPerformerNames(child.id, trail)) {
+          const key = name.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            names.push(name);
+          }
+        }
+      }
+    } else {
+      const own = node.assigneeName?.trim();
+      names = own ? [own] : [];
+    }
+    inheritedPerformersCache.set(taskId, names);
+    return names;
+  };
+
   const metaById: Record<string, GtdTaskMeta> = {};
 
   for (const t of tasks) {
@@ -310,7 +430,9 @@ export function analyzeProjectTasksGTD(
     const isBlocked = t.status !== 'done' && (blockingTasks.length > 0 || hasIncompleteChildren);
     const isReadyNextAction = t.status === 'todo' && !isBlocked && !hasChildren;
     const unblocksCount = t.status !== 'done' ? countTransitiveUnblocked(t.id) : 0;
-    const dueInfo = t.status !== 'done' ? getDueDateUrgency(t.dueDate, now) : null;
+    const effectiveDueDate = getEffectiveDueDate(t.id);
+    const inheritedPerformerNames = getInheritedPerformerNames(t.id);
+    const dueInfo = t.status !== 'done' ? getDueDateUrgency(effectiveDueDate, now) : null;
 
     const basePriority = PRIORITY_GTD_SCORE[t.priority] ?? 200;
     const unblockBoost = Math.min(3, unblocksCount) * 60;
@@ -336,6 +458,8 @@ export function analyzeProjectTasksGTD(
       unblocksCount,
       gtdScore,
       dueInfo,
+      effectiveDueDate,
+      inheritedPerformerNames,
     };
   }
 
