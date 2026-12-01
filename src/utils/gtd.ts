@@ -17,7 +17,9 @@ export interface GtdTaskMeta {
   childrenCount: number;
   childrenDoneCount: number;
   incompleteChildrenCount: number;
+  hasChildren: boolean;
   hasIncompleteChildren: boolean;
+  completionPct: number;
   canHaveChildren: boolean;
   isBlocked: boolean;
   isReadyNextAction: boolean;
@@ -26,6 +28,59 @@ export interface GtdTaskMeta {
   unblocksCount: number;
   gtdScore: number;
   dueInfo: DueDateUrgency | null;
+}
+
+export interface ParentAutoStatusPatch {
+  taskId: string;
+  nextStatus: 'todo' | 'done';
+}
+
+export function calculateCompletionPct(doneCount: number, totalCount: number): number {
+  if (totalCount <= 0 || doneCount <= 0) return 0;
+  if (doneCount >= totalCount) return 100;
+  return Math.floor((doneCount * 10000) / totalCount) / 100;
+}
+
+export function formatCompletionPctLabel(doneCount: number, totalCount: number): string {
+  return `${calculateCompletionPct(doneCount, totalCount)}%`;
+}
+
+export function computeParentAutoStatusUpdates(
+  tasksAfterLeafChange: Array<Pick<ProjectTask, 'id' | 'parentTaskId' | 'depth' | 'status'>>,
+): ParentAutoStatusPatch[] {
+  const taskById = new Map(tasksAfterLeafChange.map((t) => [t.id, t]));
+  const childrenByParent = new Map<string, Array<Pick<ProjectTask, 'id' | 'parentTaskId' | 'depth' | 'status'>>>();
+  const statusById = new Map<string, ProjectTask['status']>();
+
+  for (const t of tasksAfterLeafChange) {
+    statusById.set(t.id, t.status);
+    const pid = t.parentTaskId ?? null;
+    if (pid && pid !== t.id && taskById.has(pid)) {
+      const list = childrenByParent.get(pid) ?? [];
+      list.push(t);
+      childrenByParent.set(pid, list);
+    }
+  }
+
+  // Evaluate deepest parents first (depth 2 -> 1 -> 0) so L2 completion cascades into L1 then L0 in one pass
+  const parentNodes = tasksAfterLeafChange
+    .filter((t) => (childrenByParent.get(t.id)?.length ?? 0) > 0)
+    .sort((a, b) => getTaskDepth(b, taskById) - getTaskDepth(a, taskById));
+
+  const patches: ParentAutoStatusPatch[] = [];
+  for (const parent of parentNodes) {
+    const children = childrenByParent.get(parent.id) ?? [];
+    if (children.length === 0) continue;
+    const allChildrenDone = children.every((c) => statusById.get(c.id) === 'done');
+    const expectedStatus: 'todo' | 'done' = allChildrenDone ? 'done' : 'todo';
+    const currentStatus = statusById.get(parent.id);
+    if (currentStatus !== expectedStatus) {
+      statusById.set(parent.id, expectedStatus);
+      patches.push({ taskId: parent.id, nextStatus: expectedStatus });
+    }
+  }
+
+  return patches;
 }
 
 const PRIORITY_GTD_SCORE: Record<TaskPriority, number> = {
@@ -240,14 +295,20 @@ export function analyzeProjectTasksGTD(
     const childrenCount = directChildren.length;
     const childrenDoneCount = directChildren.filter((c) => c.status === 'done').length;
     const incompleteChildrenCount = childrenCount - childrenDoneCount;
+    const hasChildren = childrenCount > 0;
     const hasIncompleteChildren = incompleteChildrenCount > 0;
+    const completionPct = hasChildren
+      ? calculateCompletionPct(childrenDoneCount, childrenCount)
+      : t.status === 'done'
+      ? 100
+      : 0;
 
     const blockingTasks = (t.dependsOnTaskIds ?? [])
       .map((depId) => taskById.get(depId))
       .filter((dep): dep is ProjectTask => Boolean(dep && dep.id !== t.id && dep.status !== 'done'));
 
     const isBlocked = t.status !== 'done' && (blockingTasks.length > 0 || hasIncompleteChildren);
-    const isReadyNextAction = t.status === 'todo' && !isBlocked;
+    const isReadyNextAction = t.status === 'todo' && !isBlocked && !hasChildren;
     const unblocksCount = t.status !== 'done' ? countTransitiveUnblocked(t.id) : 0;
     const dueInfo = t.status !== 'done' ? getDueDateUrgency(t.dueDate, now) : null;
 
@@ -264,7 +325,9 @@ export function analyzeProjectTasksGTD(
       childrenCount,
       childrenDoneCount,
       incompleteChildrenCount,
+      hasChildren,
       hasIncompleteChildren,
+      completionPct,
       canHaveChildren: depth < MAX_TASK_DEPTH,
       isBlocked,
       isReadyNextAction,

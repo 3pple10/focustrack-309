@@ -51,6 +51,16 @@ test('canUserSubmitProjectTask and canAdminAcceptProjectTask enforce submission 
     canUserCompleteProjectTask({ status: 'todo', assigneeLinkedUserId: null }, null, false),
     false,
   );
+  // Neither Admin nor Member can manually submit or complete a parent task with children
+  assert.equal(
+    canUserSubmitProjectTask({ status: 'todo', assigneeLinkedUserId: 'u_member' }, 'u_member', false, false, true),
+    false,
+  );
+  assert.equal(
+    canUserCompleteProjectTask({ status: 'todo', assigneeLinkedUserId: 'u_admin' }, 'u_admin', true, false, true),
+    false,
+  );
+  assert.equal(canAdminAcceptProjectTask({ status: 'submitted' }, true, true), false);
 });
 
 test('getProjectInviteStateForPerson distinguishes member, pending, and available states', () => {

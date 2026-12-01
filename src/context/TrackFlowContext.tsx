@@ -77,6 +77,7 @@ import {
 import {
   analyzeProjectTasksGTD,
   collectDescendantTaskIds,
+  computeParentAutoStatusUpdates,
   getTaskDepth,
   MAX_TASK_DEPTH,
 } from '../utils/gtd';
@@ -2344,37 +2345,53 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       const cleanDeps = Array.from(new Set((input.dependsOnTaskIds ?? []).filter(Boolean))).slice(0, 10);
       const taskId = makeId('prjt');
       const nowIso = new Date().toISOString();
+      const created: ProjectTask = {
+        id: taskId,
+        projectId,
+        adminId: proj.adminId,
+        memberIds: proj.memberIds,
+        title: cleanTitle,
+        description: (input.description ?? '').trim().slice(0, 1000),
+        roleTag: input.roleTag?.trim().slice(0, 60) || null,
+        priority: input.priority ?? 'medium',
+        dueDate: cleanDueDate,
+        dependsOnTaskIds: cleanDeps,
+        parentTaskId: resolvedParentId,
+        depth: resolvedDepth,
+        assigneeMemberId: assignee?.id ?? null,
+        assigneeName: assignee?.name ?? null,
+        assigneeLinkedUserId: assignee?.linkedUserId ?? null,
+        status: 'todo',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const ancestorPatches = computeParentAutoStatusUpdates([...existingTasks, created]);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
 
       if (mode === 'demo') {
-        const created: ProjectTask = {
-          id: taskId,
-          projectId,
-          adminId: proj.adminId,
-          memberIds: proj.memberIds,
-          title: cleanTitle,
-          description: (input.description ?? '').trim().slice(0, 1000),
-          roleTag: input.roleTag?.trim().slice(0, 60) || null,
-          priority: input.priority ?? 'medium',
-          dueDate: cleanDueDate,
-          dependsOnTaskIds: cleanDeps,
-          parentTaskId: resolvedParentId,
-          depth: resolvedDepth,
-          assigneeMemberId: assignee?.id ?? null,
-          assigneeName: assignee?.name ?? null,
-          assigneeLinkedUserId: assignee?.linkedUserId ?? null,
-          status: 'todo',
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
         setProjectTasksByProject((prev) => ({
           ...prev,
-          [projectId]: [...(prev[projectId] ?? []), created],
+          [projectId]: [
+            ...(prev[projectId] ?? []).map((t) => {
+              const nextStatus = patchMap.get(t.id);
+              if (!nextStatus) return t;
+              return {
+                ...t,
+                status: nextStatus,
+                acceptedById: nextStatus === 'done' ? currentUser.id : null,
+                acceptedAt: nextStatus === 'done' ? nowIso : null,
+                updatedAt: nowIso,
+              };
+            }),
+            created,
+          ],
         }));
         return;
       }
 
       try {
-        await setDoc(doc(db, 'projects', projectId, 'tasks', taskId), {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'projects', projectId, 'tasks', taskId), {
           projectId,
           adminId: proj.adminId,
           memberIds: proj.memberIds,
@@ -2393,6 +2410,15 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
+            status: p.nextStatus,
+            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
+            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `projects/${projectId}/tasks/${taskId}`);
       }
@@ -2458,64 +2484,87 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         return ids.slice(0, 10);
       };
 
+      const created: ProjectTask[] = drafts.map((d, idx) => {
+        const assignee = d.assigneeMemberId ? members.find((m) => m.id === d.assigneeMemberId) : null;
+        const selfId = preparedIds[idx];
+        const hierarchy = resolvedHierarchies[idx];
+        return {
+          id: selfId,
+          projectId,
+          adminId: proj.adminId,
+          memberIds: proj.memberIds,
+          title: d.title.slice(0, 240),
+          description: d.description.slice(0, 1000),
+          roleTag: d.roleTag.slice(0, 60) || null,
+          priority: d.priority,
+          dueDate: d.dueDate ?? null,
+          dependsOnTaskIds: resolveDeps(d, selfId),
+          parentTaskId: hierarchy.parentTaskId,
+          depth: hierarchy.depth,
+          assigneeMemberId: assignee?.id ?? d.assigneeMemberId ?? null,
+          assigneeName: assignee?.name ?? d.assigneeName ?? null,
+          assigneeLinkedUserId: assignee?.linkedUserId ?? null,
+          status: 'todo',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      });
+      const ancestorPatches = computeParentAutoStatusUpdates([...existingTasks, ...created]);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+
       if (mode === 'demo') {
-        const created: ProjectTask[] = drafts.map((d, idx) => {
-          const assignee = d.assigneeMemberId ? members.find((m) => m.id === d.assigneeMemberId) : null;
-          const selfId = preparedIds[idx];
-          const hierarchy = resolvedHierarchies[idx];
-          return {
-            id: selfId,
-            projectId,
-            adminId: proj.adminId,
-            memberIds: proj.memberIds,
-            title: d.title.slice(0, 240),
-            description: d.description.slice(0, 1000),
-            roleTag: d.roleTag.slice(0, 60) || null,
-            priority: d.priority,
-            dueDate: d.dueDate ?? null,
-            dependsOnTaskIds: resolveDeps(d, selfId),
-            parentTaskId: hierarchy.parentTaskId,
-            depth: hierarchy.depth,
-            assigneeMemberId: assignee?.id ?? d.assigneeMemberId ?? null,
-            assigneeName: assignee?.name ?? d.assigneeName ?? null,
-            assigneeLinkedUserId: assignee?.linkedUserId ?? null,
-            status: 'todo',
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          };
-        });
         setProjectTasksByProject((prev) => ({
           ...prev,
-          [projectId]: [...(prev[projectId] ?? []), ...created],
+          [projectId]: [
+            ...(prev[projectId] ?? []).map((t) => {
+              const nextStatus = patchMap.get(t.id);
+              if (!nextStatus) return t;
+              return {
+                ...t,
+                status: nextStatus,
+                acceptedById: nextStatus === 'done' ? currentUser.id : null,
+                acceptedAt: nextStatus === 'done' ? nowIso : null,
+                updatedAt: nowIso,
+              };
+            }),
+            ...created,
+          ],
         }));
         return;
       }
 
       try {
         const batch = writeBatch(db);
-        drafts.forEach((d, idx) => {
-          const assignee = d.assigneeMemberId ? members.find((m) => m.id === d.assigneeMemberId) : null;
-          const taskId = preparedIds[idx];
-          const hierarchy = resolvedHierarchies[idx];
+        created.forEach((taskDoc) => {
           const cleanDueDate =
-            d.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(d.dueDate.trim()) ? d.dueDate.trim().slice(0, 20) : null;
-          batch.set(doc(db, 'projects', projectId, 'tasks', taskId), {
+            taskDoc.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(taskDoc.dueDate.trim())
+              ? taskDoc.dueDate.trim().slice(0, 20)
+              : null;
+          batch.set(doc(db, 'projects', projectId, 'tasks', taskDoc.id), {
             projectId,
             adminId: proj.adminId,
             memberIds: proj.memberIds,
-            title: d.title.slice(0, 240),
-            description: d.description.slice(0, 1000),
-            roleTag: d.roleTag.slice(0, 60) || null,
-            priority: d.priority,
+            title: taskDoc.title,
+            description: taskDoc.description,
+            roleTag: taskDoc.roleTag,
+            priority: taskDoc.priority,
             dueDate: cleanDueDate,
-            dependsOnTaskIds: resolveDeps(d, taskId),
-            parentTaskId: hierarchy.parentTaskId,
-            depth: hierarchy.depth,
-            assigneeMemberId: assignee?.id ?? d.assigneeMemberId ?? null,
-            assigneeName: assignee?.name ?? d.assigneeName ?? null,
-            assigneeLinkedUserId: assignee?.linkedUserId ?? null,
+            dependsOnTaskIds: taskDoc.dependsOnTaskIds ?? [],
+            parentTaskId: taskDoc.parentTaskId ?? null,
+            depth: taskDoc.depth ?? 0,
+            assigneeMemberId: taskDoc.assigneeMemberId,
+            assigneeName: taskDoc.assigneeName,
+            assigneeLinkedUserId: taskDoc.assigneeLinkedUserId,
             status: 'todo',
             createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
+            status: p.nextStatus,
+            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
+            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
             updatedAt: serverTimestamp(),
           });
         });
@@ -2557,26 +2606,74 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const existingTasks = projectTasksByProject[projectId] ?? [];
+      const hasChildren = existingTasks.some((t) => t.parentTaskId === taskId);
+      if (patch.status !== undefined && hasChildren) {
+        toast.error('Parent tasks update automatically from their subtasks.');
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const effectivePatch = { ...patch };
+      if (effectivePatch.status === 'done') {
+        effectivePatch.acceptedById = effectivePatch.acceptedById ?? currentUser.id;
+        effectivePatch.acceptedAt = effectivePatch.acceptedAt ?? nowIso;
+      } else if (effectivePatch.status === 'todo') {
+        effectivePatch.submittedById = null;
+        effectivePatch.submittedByName = null;
+        effectivePatch.submittedAt = null;
+        effectivePatch.acceptedById = null;
+        effectivePatch.acceptedAt = null;
+      }
+
+      const simulated = existingTasks.map((t) =>
+        t.id === taskId ? { ...t, ...effectivePatch, updatedAt: nowIso } : t,
+      );
+      const ancestorPatches =
+        patch.status !== undefined ? computeParentAutoStatusUpdates(simulated) : [];
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
-          [projectId]: (prev[projectId] ?? []).map((t) =>
-            t.id === taskId ? { ...t, ...patch, updatedAt: new Date().toISOString() } : t,
-          ),
+          [projectId]: (prev[projectId] ?? []).map((t) => {
+            if (t.id === taskId) {
+              return { ...t, ...effectivePatch, updatedAt: nowIso };
+            }
+            const nextStatus = patchMap.get(t.id);
+            if (!nextStatus) return t;
+            return {
+              ...t,
+              status: nextStatus,
+              acceptedById: nextStatus === 'done' ? currentUser.id : null,
+              acceptedAt: nextStatus === 'done' ? nowIso : null,
+              updatedAt: nowIso,
+            };
+          }),
         }));
         return;
       }
 
       try {
-        await updateDoc(doc(db, 'projects', projectId, 'tasks', taskId), {
-          ...patch,
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'projects', projectId, 'tasks', taskId), {
+          ...effectivePatch,
           updatedAt: serverTimestamp(),
         });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
+            status: p.nextStatus,
+            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
+            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/tasks/${taskId}`);
       }
     },
-    [currentUser, mode, projects],
+    [currentUser, mode, projectTasksByProject, projects],
   );
 
   const submitProjectTask = useCallback(
@@ -2591,10 +2688,14 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         viewerUserId: currentUser.id,
         viewerIsAdmin: isAdmin,
       });
-      const isBlocked = Boolean(metaById[task.id]?.isBlocked);
-      if (!canUserSubmitProjectTask(task, currentUser.id, isAdmin, isBlocked)) {
+      const meta = metaById[task.id];
+      const isBlocked = Boolean(meta?.isBlocked);
+      const hasChildren = Boolean(meta?.hasChildren);
+      if (!canUserSubmitProjectTask(task, currentUser.id, isAdmin, isBlocked, hasChildren)) {
         toast.error(
-          isBlocked
+          hasChildren
+            ? 'Parent tasks complete automatically when all subtasks finish.'
+            : isBlocked
             ? 'Finish prerequisite tasks before submitting this task.'
             : 'You can only submit your own ready tasks.',
         );
@@ -2644,37 +2745,68 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const existingTasks = projectTasksByProject[projectId] ?? [];
+      if (existingTasks.some((t) => t.parentTaskId === taskId)) {
+        toast.error('Parent tasks complete automatically when all subtasks are accepted.');
+        return;
+      }
+
       const nowIso = new Date().toISOString();
+      const simulated = existingTasks.map((t) =>
+        t.id === taskId ? { ...t, status: 'done' as const } : t,
+      );
+      const ancestorPatches = computeParentAutoStatusUpdates(simulated);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
-          [projectId]: (prev[projectId] ?? []).map((t) =>
-            t.id === taskId
-              ? {
-                  ...t,
-                  status: 'done',
-                  acceptedById: currentUser.id,
-                  acceptedAt: nowIso,
-                  updatedAt: nowIso,
-                }
-              : t,
-          ),
+          [projectId]: (prev[projectId] ?? []).map((t) => {
+            if (t.id === taskId) {
+              return {
+                ...t,
+                status: 'done',
+                acceptedById: currentUser.id,
+                acceptedAt: nowIso,
+                updatedAt: nowIso,
+              };
+            }
+            const nextStatus = patchMap.get(t.id);
+            if (!nextStatus) return t;
+            return {
+              ...t,
+              status: nextStatus,
+              acceptedById: nextStatus === 'done' ? currentUser.id : null,
+              acceptedAt: nextStatus === 'done' ? nowIso : null,
+              updatedAt: nowIso,
+            };
+          }),
         }));
         return;
       }
 
       try {
-        await updateDoc(doc(db, 'projects', projectId, 'tasks', taskId), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'projects', projectId, 'tasks', taskId), {
           status: 'done',
           acceptedById: currentUser.id,
           acceptedAt: nowIso,
           updatedAt: serverTimestamp(),
         });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
+            status: p.nextStatus,
+            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
+            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/tasks/${taskId}`);
       }
     },
-    [currentUser, mode, projects],
+    [currentUser, mode, projectTasksByProject, projects],
   );
 
   const returnProjectTaskToTodo = useCallback(
@@ -2685,53 +2817,94 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const existingTasks = projectTasksByProject[projectId] ?? [];
+      if (existingTasks.some((t) => t.parentTaskId === taskId)) {
+        return;
+      }
+
       const nowIso = new Date().toISOString();
+      const simulated = existingTasks.map((t) =>
+        t.id === taskId ? { ...t, status: 'todo' as const } : t,
+      );
+      const ancestorPatches = computeParentAutoStatusUpdates(simulated);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
-          [projectId]: (prev[projectId] ?? []).map((t) =>
-            t.id === taskId
-              ? {
-                  ...t,
-                  status: 'todo',
-                  submittedById: null,
-                  submittedByName: null,
-                  submittedAt: null,
-                  updatedAt: nowIso,
-                }
-              : t,
-          ),
+          [projectId]: (prev[projectId] ?? []).map((t) => {
+            if (t.id === taskId) {
+              return {
+                ...t,
+                status: 'todo',
+                submittedById: null,
+                submittedByName: null,
+                submittedAt: null,
+                acceptedById: null,
+                acceptedAt: null,
+                updatedAt: nowIso,
+              };
+            }
+            const nextStatus = patchMap.get(t.id);
+            if (!nextStatus) return t;
+            return {
+              ...t,
+              status: nextStatus,
+              acceptedById: nextStatus === 'done' ? currentUser.id : null,
+              acceptedAt: nextStatus === 'done' ? nowIso : null,
+              updatedAt: nowIso,
+            };
+          }),
         }));
         return;
       }
 
       try {
-        await updateDoc(doc(db, 'projects', projectId, 'tasks', taskId), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'projects', projectId, 'tasks', taskId), {
           status: 'todo',
           submittedById: null,
           submittedByName: null,
           submittedAt: null,
+          acceptedById: null,
+          acceptedAt: null,
           updatedAt: serverTimestamp(),
         });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
+            status: p.nextStatus,
+            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
+            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
+            updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `projects/${projectId}/tasks/${taskId}`);
       }
     },
-    [currentUser, mode, projects],
+    [currentUser, mode, projectTasksByProject, projects],
   );
 
   const completeProjectTask = useCallback(
     async (projectId: string, taskId: string) => {
       const proj = projects.find((p) => p.id === projectId);
-      const task = (projectTasksByProject[projectId] ?? []).find((t) => t.id === taskId);
+      const existingTasks = projectTasksByProject[projectId] ?? [];
+      const task = existingTasks.find((t) => t.id === taskId);
       if (!proj || !task || !currentUser) return;
+
+      const hasChildren = existingTasks.some((t) => t.parentTaskId === taskId);
+      if (hasChildren) {
+        toast.error('Parent tasks complete automatically when all subtasks finish.');
+        return;
+      }
 
       const isAdmin = proj.adminId === currentUser.id;
       if (isAdmin) {
         await acceptProjectTask(projectId, taskId);
         return;
       }
-      if (!canUserCompleteProjectTask(task, currentUser.id, false)) {
+      if (!canUserCompleteProjectTask(task, currentUser.id, false, false, false)) {
         toast.error('You can only submit your own assigned or unassigned tasks.');
         return;
       }
@@ -2751,17 +2924,30 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
       const tasks = projectTasksByProject[projectId] ?? [];
       const descendantIds = collectDescendantTaskIds(taskId, tasks);
       const idsToDelete = new Set([taskId, ...descendantIds]);
+      const remaining = tasks.filter((t) => !idsToDelete.has(t.id));
+      const ancestorPatches = computeParentAutoStatusUpdates(remaining);
+      const patchMap = new Map(ancestorPatches.map((p) => [p.taskId, p.nextStatus]));
+      const nowIso = new Date().toISOString();
 
       if (mode === 'demo') {
         setProjectTasksByProject((prev) => ({
           ...prev,
           [projectId]: (prev[projectId] ?? [])
             .filter((t) => !idsToDelete.has(t.id))
-            .map((t) =>
-              t.dependsOnTaskIds?.some((depId) => idsToDelete.has(depId))
+            .map((t) => {
+              const cleanedDeps = t.dependsOnTaskIds?.some((depId) => idsToDelete.has(depId))
                 ? { ...t, dependsOnTaskIds: t.dependsOnTaskIds.filter((depId) => !idsToDelete.has(depId)) }
-                : t,
-            ),
+                : t;
+              const nextStatus = patchMap.get(t.id);
+              if (!nextStatus) return cleanedDeps;
+              return {
+                ...cleanedDeps,
+                status: nextStatus,
+                acceptedById: nextStatus === 'done' ? currentUser.id : null,
+                acceptedAt: nextStatus === 'done' ? nowIso : null,
+                updatedAt: nowIso,
+              };
+            }),
         }));
         return;
       }
@@ -2770,6 +2956,14 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         const batch = writeBatch(db);
         idsToDelete.forEach((id) => {
           batch.delete(doc(db, 'projects', projectId, 'tasks', id));
+        });
+        ancestorPatches.forEach((p) => {
+          batch.update(doc(db, 'projects', projectId, 'tasks', p.taskId), {
+            status: p.nextStatus,
+            acceptedById: p.nextStatus === 'done' ? currentUser.id : null,
+            acceptedAt: p.nextStatus === 'done' ? nowIso : null,
+            updatedAt: serverTimestamp(),
+          });
         });
         await batch.commit();
       } catch (err) {

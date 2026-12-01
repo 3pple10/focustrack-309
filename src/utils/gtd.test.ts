@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import type { ProjectTask } from '../types/trackflow';
 import {
   analyzeProjectTasksGTD,
+  calculateCompletionPct,
   canAddChildTask,
   collectDescendantTaskIds,
   computeDueDateFromDays,
+  computeParentAutoStatusUpdates,
+  formatCompletionPctLabel,
   getChildLevelLabel,
   getDueDateUrgency,
   getNextActionForMember,
@@ -222,19 +225,58 @@ test('0->1->2 subtask depth cap, hierarchical GTD grouping, bottom-up unblocking
     'l2_sec1',
   );
 
-  // Once both L2 sub-subtasks are done, L1 Description unblocks automatically
-  const afterSecDone = analyzeProjectTasksGTD(
+  // Once both L2 sub-subtasks are done, L1 Description is ready only if it had no children;
+  // with bottom-up auto-completion, completing all L2 children auto-completes L1 Description and L0 Assessor Report!
+  const afterOneSecDone = analyzeProjectTasksGTD(
     [
       root,
       subTitle,
       subDesc,
       { ...sec1, status: 'done' },
-      { ...sec2, status: 'done' },
+      sec2,
       unrelatedLow,
     ],
     { viewerUserId: 'user_1', viewerIsAdmin: false },
   );
-  assert.equal(afterSecDone.metaById.l1_desc.isBlocked, false);
-  assert.equal(afterSecDone.metaById.l1_desc.isReadyNextAction, true);
-  assert.equal(afterSecDone.metaById.l0_report.isBlocked, true);
+  assert.equal(afterOneSecDone.metaById.l1_desc.hasChildren, true);
+  assert.equal(afterOneSecDone.metaById.l1_desc.completionPct, 50);
+  assert.equal(afterOneSecDone.metaById.l1_desc.isReadyNextAction, false);
+  assert.equal(afterOneSecDone.metaById.l0_report.completionPct, 50);
+
+  const afterAllSecDone = [
+    root,
+    subTitle,
+    subDesc,
+    { ...sec1, status: 'done' as const },
+    { ...sec2, status: 'done' as const },
+    unrelatedLow,
+  ];
+  const cascadeDonePatches = computeParentAutoStatusUpdates(afterAllSecDone);
+  assert.deepEqual(cascadeDonePatches, [
+    { taskId: 'l1_desc', nextStatus: 'done' },
+    { taskId: 'l0_report', nextStatus: 'done' },
+  ]);
+
+  // Adding a new incomplete subtask under a done L0 parent reverts L0 back to todo
+  const withNewSubtask = [
+    { ...root, status: 'done' as const },
+    subTitle,
+    { ...subDesc, status: 'done' as const },
+    { ...sec1, status: 'done' as const },
+    { ...sec2, status: 'done' as const },
+    makeTask({ id: 'l1_summary', title: 'Executive Summary', depth: 1, parentTaskId: 'l0_report', status: 'todo' }),
+  ];
+  const revertPatches = computeParentAutoStatusUpdates(withNewSubtask);
+  assert.deepEqual(revertPatches, [{ taskId: 'l0_report', nextStatus: 'todo' }]);
+});
+
+test('calculateCompletionPct and formatCompletionPctLabel match exact fractional truncation rules', () => {
+  assert.equal(calculateCompletionPct(0, 3), 0);
+  assert.equal(calculateCompletionPct(1, 3), 33.33);
+  assert.equal(calculateCompletionPct(2, 3), 66.66);
+  assert.equal(calculateCompletionPct(3, 3), 100);
+  assert.equal(calculateCompletionPct(1, 2), 50);
+  assert.equal(formatCompletionPctLabel(2, 3), '66.66%');
+  assert.equal(formatCompletionPctLabel(1, 3), '33.33%');
+  assert.equal(formatCompletionPctLabel(1, 2), '50%');
 });

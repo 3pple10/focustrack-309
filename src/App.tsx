@@ -52,7 +52,7 @@ export default function App() {
       <TrackFlowProvider>
         <BrowserRouter>
           <AppRoutes />
-          <Toaster position="bottom-right" richColors />
+          <Toaster position="top-right" offset={64} richColors />
         </BrowserRouter>
       </TrackFlowProvider>
     </ErrorBoundary>

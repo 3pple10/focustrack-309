@@ -15,10 +15,8 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
-  Sparkles,
   Trash2,
   UserPlus,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/ui/Button';
@@ -26,6 +24,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/Dialog';
 import { Input, Textarea } from '../components/ui/Input';
 import { cn } from '../components/ui/cn';
+import { FloatingProjectAiDock, type ProjectAiChatTurn } from '../components/FloatingProjectAiDock';
 import { VoiceMicButton } from '../components/VoiceMicButton';
 import { useTrackFlow } from '../context/TrackFlowContext';
 import type { AiProjectTaskDraft, ProjectTask, TaskPriority, WorkloadStatus } from '../types/trackflow';
@@ -38,17 +37,12 @@ import {
 import {
   analyzeProjectTasksGTD,
   computeDueDateFromDays,
+  formatCompletionPctLabel,
   getChildLevelLabel,
   getNextActionForMember,
 } from '../utils/gtd';
 
 type ProjectTab = 'overview' | 'tasks' | 'members' | 'chat';
-
-interface ChatTurn {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-}
 
 function workloadTextColor(status: WorkloadStatus): string {
   if (status === 'free') return 'text-emerald-600 dark:text-emerald-400';
@@ -114,7 +108,7 @@ export function SingleProjectPage() {
   const [aiInput, setAiInput] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [aiHistory, setAiHistory] = useState<ChatTurn[]>([]);
+  const [aiHistory, setAiHistory] = useState<ProjectAiChatTurn[]>([]);
   const [proposedDrafts, setProposedDrafts] = useState<AiProjectTaskDraft[]>([]);
   const [isConfirmingDrafts, setIsConfirmingDrafts] = useState(false);
 
@@ -570,230 +564,9 @@ export function SingleProjectPage() {
         </div>
       )}
 
-      {/* TAB 2: TASKS (Admin sees AI Assistant + Manual Add + Full Controls; Normal Members see ONLY Project Tasks & 'I did that') */}
+      {/* TAB 2: TASKS (Admin sees floating bottom Project AI dock + Manual Add + Full Controls; Normal Members see ONLY Project Tasks & 'I did that') */}
       {activeTab === 'tasks' && (
-        <div className="space-y-6">
-          {/* AI Project Task Planner Chatbot (Admin-only) */}
-          {isAdmin && (
-            <Card>
-              <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <CardTitle className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    Project AI Assistant
-                  </CardTitle>
-                  <CardDescription>
-                    Describe what you want to build in Bangla, English, or Hindi. AI sequences GTD tasks with day limits, dependencies, member skills, and lower workload first.
-                  </CardDescription>
-                </div>
-                <Button type="button" size="sm" onClick={() => openAddTaskDialog(null)}>
-                  <Plus className="h-4 w-4" />
-                  Add Task Manually
-                </Button>
-              </CardHeader>
-
-              <CardContent className="space-y-4">
-                {aiHistory.length > 0 && (
-                  <div className="max-h-56 overflow-y-auto space-y-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3">
-                    {aiHistory.map((turn) => (
-                      <div
-                        key={turn.id}
-                        className={cn(
-                          'rounded-lg px-3 py-2 text-sm max-w-[85%]',
-                          turn.role === 'user'
-                            ? 'ml-auto bg-indigo-600 text-white'
-                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200',
-                        )}
-                      >
-                        {turn.text}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAiInput(
-                        'I want to make an e-commerce website. I need UX Designer, Coder and Manager',
-                      )
-                    }
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Try: &ldquo;I want to make an e-commerce website. I need UX Designer, Coder and Manager&rdquo;
-                  </button>
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleAskProjectAi();
-                  }}
-                  className="space-y-3"
-                >
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Input
-                      value={aiInput}
-                      onChange={(e) => setAiInput(e.target.value)}
-                      placeholder="Ask AI to create & assign tasks (Bangla, English, Hindi)…"
-                    />
-                    <Button type="submit" disabled={aiLoading || !aiInput.trim()}>
-                      {aiLoading ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Thinking…
-                        </>
-                      ) : (
-                        <>
-                          <Send className="h-4 w-4" />
-                          Ask AI
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                  <VoiceMicButton
-                    onTranscript={(spoken) =>
-                      setAiInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken))
-                    }
-                  />
-                </form>
-
-                {aiError && (
-                  <div
-                    role="alert"
-                    className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-sm text-red-700 dark:text-red-300"
-                  >
-                    {aiError}
-                  </div>
-                )}
-
-                {/* Confirm-Gated AI Proposed Project Tasks */}
-                {proposedDrafts.length > 0 && (
-                  <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        Proposed Assignments ({proposedDrafts.length} tasks) — review before saving
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setProposedDrafts([])}
-                        >
-                          Discard
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => void handleConfirmProposedTasks()}
-                          disabled={isConfirmingDrafts}
-                        >
-                          {isConfirmingDrafts ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Check className="h-3.5 w-3.5" />
-                          )}
-                          Confirm & Add Tasks
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      {proposedDrafts.map((draft) => (
-                        <div
-                          key={draft.id}
-                          className={cn(
-                            'flex flex-col gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:flex-row sm:items-center sm:justify-between',
-                            draft.depth === 1 && 'ml-4 border-l-2 border-l-indigo-300 dark:border-l-indigo-800',
-                            draft.depth === 2 && 'ml-8 border-l-2 border-l-slate-300 dark:border-l-slate-700',
-                          )}
-                        >
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            {draft.parentTitle && (
-                              <p className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                                {draft.depth === 2 ? 'Sub-subtask' : 'Subtask'} of {draft.parentTitle}
-                              </p>
-                            )}
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                                {draft.title}
-                              </span>
-                              {draft.roleTag && (
-                                <span className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                                  {draft.roleTag}
-                                </span>
-                              )}
-                            </div>
-                            {draft.description && (
-                              <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {draft.description}
-                              </p>
-                            )}
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {draft.reason}
-                            </p>
-                            {(draft.dueDate || (draft.dependsOnTitles && draft.dependsOnTitles.length > 0)) && (
-                              <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                                {draft.dueDate && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <Calendar className="h-3 w-3" />
-                                    Due {draft.dueDate}
-                                  </span>
-                                )}
-                                {draft.dependsOnTitles && draft.dependsOnTitles.length > 0 && (
-                                  <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400">
-                                    <Lock className="h-3 w-3" />
-                                    After: {draft.dependsOnTitles.join(', ')}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <select
-                              aria-label={`Assign ${draft.title}`}
-                              value={draft.assigneeMemberId ?? ''}
-                              onChange={(e) => handleUpdateDraftAssignee(draft.id, e.target.value)}
-                              className="h-8 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs text-slate-800 dark:text-slate-200"
-                            >
-                              <option value="">Unassigned</option>
-                              {candidates.map((c) => (
-                                <option key={c.memberId} value={c.memberId}>
-                                  {c.name} ({c.workloadPct}% {getWorkloadLabel(c.workloadStatus)})
-                                </option>
-                              ))}
-                            </select>
-                            <span
-                              className={cn(
-                                'text-xs font-semibold tabular-nums',
-                                workloadTextColor(draft.assigneeWorkloadStatus),
-                              )}
-                            >
-                              {draft.assigneeWorkloadPct}%
-                            </span>
-                            <button
-                              type="button"
-                              aria-label="Remove proposed task"
-                              onClick={() =>
-                                setProposedDrafts((prev) => prev.filter((d) => d.id !== draft.id))
-                              }
-                              className="rounded p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          )}
-
+        <div className={cn('space-y-6', isAdmin && 'pb-44 sm:pb-48')}>
           {/* Saved Project Tasks List (GTD Ordered) */}
           <Card>
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between space-y-0">
@@ -809,7 +582,7 @@ export function SingleProjectPage() {
                 </div>
                 <CardDescription>
                   {isAdmin
-                    ? 'Ordered by GTD priority & dependencies. Accept submitted work with "I accepted it" to unblock downstream tasks.'
+                    ? 'Ordered by GTD priority & dependencies. Accept leaf submissions with "I accepted it" — parent tasks auto-complete when their subtasks finish.'
                     : 'Ordered by GTD readiness & importance. Click "I did that" to submit ready work for Admin acceptance.'}
                 </CardDescription>
               </div>
@@ -866,7 +639,7 @@ export function SingleProjectPage() {
               {tasks.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-800 py-10 text-center text-sm text-slate-500 dark:text-slate-400">
                   {isAdmin
-                    ? 'No tasks yet. Use the Project AI Assistant above or click Add Task.'
+                    ? 'No tasks yet. Use the floating Project AI bar below or click Add Task.'
                     : 'No tasks have been added by the project Admin yet.'}
                 </div>
               ) : (
@@ -875,7 +648,15 @@ export function SingleProjectPage() {
                     const meta = metaById[task.id];
                     const depth = meta?.depth ?? 0;
                     const childLabel = getChildLevelLabel(depth);
+                    const hasChildren = Boolean(meta?.hasChildren);
                     const isBlocked = Boolean(meta?.isBlocked);
+                    const completionPct = meta?.completionPct ?? (task.status === 'done' ? 100 : 0);
+                    const childNoun = depth === 0 ? 'subtasks' : 'sub-subtasks';
+                    const childSingular = depth === 0 ? 'subtask' : 'sub-subtask';
+                    const pctLabel = hasChildren && meta
+                      ? formatCompletionPctLabel(meta.childrenDoneCount, meta.childrenCount)
+                      : null;
+
                     const matchedCandidate = candidates.find(
                       (c) => c.memberId === task.assigneeMemberId,
                     );
@@ -887,23 +668,45 @@ export function SingleProjectPage() {
                       currentUser?.id,
                       isAdmin,
                       isBlocked,
+                      hasChildren,
                     );
-                    const adminCanAccept = canAdminAcceptProjectTask(task, isAdmin);
+                    const adminCanAccept = canAdminAcceptProjectTask(task, isAdmin, hasChildren);
                     const isNextForViewer = Boolean(myNextAction && myNextAction.id === task.id);
 
                     return (
                       <div
                         key={task.id}
                         data-task-depth={depth}
+                        data-has-children={hasChildren ? 'true' : 'false'}
                         className={cn(
                           'flex flex-col gap-3 py-3 first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between',
                           depth === 1 && 'pl-5 sm:pl-6 ml-2 border-l-2 border-indigo-200 dark:border-indigo-900/70',
                           depth === 2 && 'pl-8 sm:pl-10 ml-5 border-l-2 border-slate-200 dark:border-slate-700',
-                          isBlocked && task.status === 'todo' && 'opacity-75',
+                          isBlocked && task.status === 'todo' && !hasChildren && 'opacity-75',
                         )}
                       >
                         <div className="flex items-start gap-3 min-w-0 flex-1">
-                          {isAdmin ? (
+                          {hasChildren ? (
+                            <span
+                              className="mt-0.5 text-slate-400 shrink-0"
+                              title={
+                                task.status === 'done'
+                                  ? 'Auto-completed because all subtasks finished'
+                                  : 'Auto-completes when all subtasks are completed'
+                              }
+                              aria-label={
+                                task.status === 'done'
+                                  ? `"${task.title}" auto-completed`
+                                  : `"${task.title}" waits for subtasks`
+                              }
+                            >
+                              {task.status === 'done' ? (
+                                <CheckCircle2 className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                              ) : (
+                                <Lock className="h-5 w-5 text-slate-400" />
+                              )}
+                            </span>
+                          ) : isAdmin ? (
                             <button
                               type="button"
                               aria-label={
@@ -981,9 +784,17 @@ export function SingleProjectPage() {
                               <span className="text-xs capitalize text-slate-500 dark:text-slate-400">
                                 {task.priority}
                               </span>
-                              {meta && meta.childrenCount > 0 && (
-                                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                  {meta.childrenDoneCount}/{meta.childrenCount} subtasks accepted
+                              {hasChildren && meta && pctLabel && (
+                                <span
+                                  data-testid={`parent-progress-${task.id}`}
+                                  className={cn(
+                                    'text-xs font-semibold tabular-nums',
+                                    completionPct >= 100
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-indigo-600 dark:text-indigo-400',
+                                  )}
+                                >
+                                  {pctLabel} completed · {meta.childrenDoneCount}/{meta.childrenCount} {childNoun}
                                 </span>
                               )}
                               {meta?.dueInfo && (
@@ -1009,21 +820,40 @@ export function SingleProjectPage() {
                               </p>
                             )}
 
-                            {(isBlocked || (meta && meta.unblocksCount > 0 && task.status !== 'done')) && (
-                              <div className="flex flex-wrap items-center gap-3 text-xs">
+                            {hasChildren && (
+                              <div className="flex items-center gap-2.5 pt-0.5">
+                                <div className="h-1.5 w-36 sm:w-44 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                                  <div
+                                    className={cn(
+                                      'h-full transition-all',
+                                      completionPct >= 100
+                                        ? 'bg-emerald-500'
+                                        : completionPct > 0
+                                        ? 'bg-indigo-600 dark:bg-indigo-500'
+                                        : 'bg-slate-300 dark:bg-slate-700',
+                                    )}
+                                    style={{ width: `${completionPct}%` }}
+                                  />
+                                </div>
                                 {meta?.hasIncompleteChildren && (
-                                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
-                                    <Lock className="h-3 w-3 shrink-0" />
-                                    Finish {meta.incompleteChildrenCount} subtask{meta.incompleteChildrenCount === 1 ? '' : 's'} first
+                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    Auto-completes after {meta.incompleteChildrenCount} remaining {childSingular}
+                                    {meta.incompleteChildrenCount === 1 ? '' : 's'}
                                   </span>
                                 )}
-                                {meta && meta.blockingTaskTitles.length > 0 && (
+                              </div>
+                            )}
+
+                            {((meta && meta.blockingTaskTitles.length > 0) ||
+                              (meta && meta.unblocksCount > 0 && task.status !== 'done')) && (
+                              <div className="flex flex-wrap items-center gap-3 text-xs">
+                                {meta.blockingTaskTitles.length > 0 && (
                                   <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
                                     <Lock className="h-3 w-3 shrink-0" />
                                     Waiting on: {meta.blockingTaskTitles.join(', ')}
                                   </span>
                                 )}
-                                {!isBlocked && meta && meta.unblocksCount > 0 && task.status !== 'done' && (
+                                {!isBlocked && meta.unblocksCount > 0 && task.status !== 'done' && (
                                   <span className="text-indigo-600 dark:text-indigo-400 font-medium">
                                     Unblocks {meta.unblocksCount} task{meta.unblocksCount === 1 ? '' : 's'}
                                   </span>
@@ -1057,7 +887,7 @@ export function SingleProjectPage() {
                             </span>
                           )}
 
-                          {/* Admin Review Actions on Submitted Tasks */}
+                          {/* Admin Review Actions on Submitted Leaf Tasks */}
                           {adminCanAccept && (
                             <div className="flex flex-wrap items-center gap-1.5">
                               {task.submittedByName && (
@@ -1094,15 +924,15 @@ export function SingleProjectPage() {
                             </div>
                           )}
 
-                          {/* Member Status Badges & Submit Button */}
+                          {/* Member Status Badges & Submit Button (Leaf Tasks Only) */}
                           {!isAdmin && task.status === 'done' && (
                             <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 dark:bg-emerald-950/40 px-2 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300">
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              Accepted · Done
+                              {hasChildren ? 'Auto-completed · 100%' : 'Accepted · Done'}
                             </span>
                           )}
 
-                          {!isAdmin && task.status === 'submitted' && (
+                          {!isAdmin && !hasChildren && task.status === 'submitted' && (
                             <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-300">
                               <Clock className="h-3.5 w-3.5" />
                               Submitted · Waiting for Admin
@@ -1126,6 +956,7 @@ export function SingleProjectPage() {
                           )}
 
                           {!isAdmin &&
+                            !hasChildren &&
                             task.status === 'todo' &&
                             !memberCanSubmit &&
                             isBlocked &&
@@ -1177,6 +1008,29 @@ export function SingleProjectPage() {
               )}
             </CardContent>
           </Card>
+
+          {/* Floating Bottom-Centered Agentic Project AI Assistant (Admin-only) */}
+          {isAdmin && (
+            <FloatingProjectAiDock
+              projectName={project.name}
+              aiInput={aiInput}
+              onAiInputChange={setAiInput}
+              aiLoading={aiLoading}
+              aiError={aiError}
+              aiHistory={aiHistory}
+              proposedDrafts={proposedDrafts}
+              isConfirmingDrafts={isConfirmingDrafts}
+              candidates={candidates}
+              onSubmitPrompt={handleAskProjectAi}
+              onConfirmDrafts={handleConfirmProposedTasks}
+              onDiscardDrafts={() => setProposedDrafts([])}
+              onUpdateDraftAssignee={handleUpdateDraftAssignee}
+              onRemoveDraft={(draftId) =>
+                setProposedDrafts((prev) => prev.filter((d) => d.id !== draftId))
+              }
+              onClearHistory={() => setAiHistory([])}
+            />
+          )}
         </div>
       )}
 

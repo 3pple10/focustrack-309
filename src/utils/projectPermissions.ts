@@ -11,8 +11,9 @@ export function canUserSubmitProjectTask(
   userId: string | null | undefined,
   isAdmin: boolean,
   isBlocked = false,
+  hasChildren = false,
 ): boolean {
-  if (!userId || isAdmin) return false;
+  if (!userId || isAdmin || hasChildren) return false;
   if (task.status !== 'todo' || isBlocked) return false;
   return task.assigneeLinkedUserId === userId || !task.assigneeLinkedUserId;
 }
@@ -20,8 +21,9 @@ export function canUserSubmitProjectTask(
 export function canAdminAcceptProjectTask(
   task: Pick<ProjectTask, 'status'>,
   isAdmin: boolean,
+  hasChildren = false,
 ): boolean {
-  return isAdmin && task.status === 'submitted';
+  return isAdmin && !hasChildren && task.status === 'submitted';
 }
 
 export function canUserCompleteProjectTask(
@@ -29,10 +31,11 @@ export function canUserCompleteProjectTask(
   userId: string | null | undefined,
   isAdmin: boolean,
   isBlocked = false,
+  hasChildren = false,
 ): boolean {
-  if (!userId) return false;
+  if (!userId || hasChildren) return false;
   if (isAdmin) return true;
-  return canUserSubmitProjectTask(task, userId, false, isBlocked);
+  return canUserSubmitProjectTask(task, userId, false, isBlocked, false);
 }
 
 export function getProjectInviteStateForPerson(
