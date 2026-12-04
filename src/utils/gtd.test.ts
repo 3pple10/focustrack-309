@@ -5,6 +5,7 @@ import {
   analyzeProjectTasksGTD,
   calculateCompletionPct,
   canAddChildTask,
+  collectAncestorTaskIds,
   collectDescendantTaskIds,
   computeDueDateFromDays,
   computeParentAutoRollups,
@@ -12,8 +13,10 @@ import {
   formatCompletionPctLabel,
   getChildLevelLabel,
   getDueDateUrgency,
+  getForbiddenDependencyTaskIds,
   getNextActionForMember,
   getTaskDepth,
+  sanitizeProjectTaskDependencies,
 } from './gtd';
 
 function makeTask(overrides: Partial<ProjectTask> & { id: string; title: string }): ProjectTask {
@@ -383,4 +386,57 @@ test('parents inherit latest child dueDate and unique leaf performers bottom-up 
   assert.equal(rollupsAfterDelete.find((p) => p.taskId === 'p_l1_desc')?.nextDueDate, '2026-12-06');
   assert.equal(rollupsAfterDelete.find((p) => p.taskId === 'p_l0')?.nextDueDate, '2026-12-06');
 });
+
+test('prevents circular dependencies: subtasks and sub-subtasks cannot select parent or ancestor as requirement', () => {
+  const root = makeTask({ id: 't0', title: 'Main Task', depth: 0, parentTaskId: null });
+  const sub = makeTask({ id: 's1', title: 'Subtask', depth: 1, parentTaskId: 't0' });
+  const subSubA = makeTask({ id: 'ss1', title: 'Sub-subtask A', depth: 2, parentTaskId: 's1' });
+  const subSubB = makeTask({ id: 'ss2', title: 'Sub-subtask B', depth: 2, parentTaskId: 's1' });
+  const siblingSub = makeTask({ id: 's2', title: 'Sibling Subtask', depth: 1, parentTaskId: 't0' });
+  const downstreamExternal = makeTask({
+    id: 'ext_after_t0',
+    title: 'After Main Task',
+    depth: 0,
+    dependsOnTaskIds: ['t0'],
+  });
+  const independent = makeTask({ id: 'ext_ok', title: 'Independent Setup', depth: 0 });
+
+  const tasks = [root, sub, subSubA, subSubB, siblingSub, downstreamExternal, independent];
+
+  assert.deepEqual(collectAncestorTaskIds('s1', tasks), ['s1', 't0']);
+
+  // Creating a new L2 sub-subtask under s1 must forbid s1, t0, AND ext_after_t0 (which waits on t0),
+  // while allowing ss1, ss2, s2, and independent tasks.
+  const forbiddenNewChild = getForbiddenDependencyTaskIds({ parentTaskId: 's1', tasks });
+  assert.equal(forbiddenNewChild.has('s1'), true);
+  assert.equal(forbiddenNewChild.has('t0'), true);
+  assert.equal(forbiddenNewChild.has('ext_after_t0'), true);
+  assert.equal(forbiddenNewChild.has('ss1'), false);
+  assert.equal(forbiddenNewChild.has('s2'), false);
+  assert.equal(forbiddenNewChild.has('ext_ok'), false);
+
+  // Editing existing ss2 under s1 also forbids self, s1, t0, and ext_after_t0
+  const sanitizedForChild = sanitizeProjectTaskDependencies({
+    taskId: 'ss2',
+    candidateDepIds: ['s1', 't0', 'ss2', 'ext_after_t0', 'ss1', 'ext_ok'],
+    tasks,
+  });
+  assert.deepEqual(sanitizedForChild, ['ss1', 'ext_ok']);
+
+  // Editing parent s1 forbids selecting its own children (ss1, ss2) or its parent (t0)
+  const forbiddenParentEdit = getForbiddenDependencyTaskIds({ taskId: 's1', tasks });
+  assert.equal(forbiddenParentEdit.has('ss1'), true);
+  assert.equal(forbiddenParentEdit.has('ss2'), true);
+  assert.equal(forbiddenParentEdit.has('t0'), true);
+  assert.equal(forbiddenParentEdit.has('ext_ok'), false);
+
+  // Even if legacy data already contained parent 's1' inside ss1.dependsOnTaskIds, GTD analysis ignores it so ss1 is not deadlocked
+  const legacyDeadlockTasks = tasks.map((t) =>
+    t.id === 'ss1' ? { ...t, dependsOnTaskIds: ['s1', 't0'] } : t,
+  );
+  const { metaById } = analyzeProjectTasksGTD(legacyDeadlockTasks, { viewerIsAdmin: false });
+  assert.equal(metaById.ss1.isBlocked, false);
+  assert.equal(metaById.ss1.isReadyNextAction, true);
+});
+
 

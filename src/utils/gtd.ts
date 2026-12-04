@@ -221,6 +221,114 @@ export function collectDescendantTaskIds(
   return result;
 }
 
+export function collectAncestorTaskIds(
+  parentTaskId: string | null | undefined,
+  tasks: Array<Pick<ProjectTask, 'id' | 'parentTaskId'>>,
+): string[] {
+  if (!parentTaskId) return [];
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const ancestors: string[] = [];
+  const visited = new Set<string>();
+  let curr: string | null | undefined = parentTaskId;
+  while (curr && !visited.has(curr) && taskById.has(curr)) {
+    visited.add(curr);
+    ancestors.push(curr);
+    curr = taskById.get(curr)?.parentTaskId ?? null;
+  }
+  return ancestors;
+}
+
+export function getForbiddenDependencyTaskIds(options: {
+  taskId?: string | null;
+  parentTaskId?: string | null;
+  tasks: Array<Pick<ProjectTask, 'id' | 'parentTaskId' | 'dependsOnTaskIds'>>;
+}): Set<string> {
+  const { taskId = null, tasks } = options;
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  const effectiveParentId =
+    options.parentTaskId !== undefined
+      ? options.parentTaskId
+      : taskId
+      ? taskById.get(taskId)?.parentTaskId ?? null
+      : null;
+
+  const forbidden = new Set<string>();
+  if (taskId) {
+    forbidden.add(taskId);
+    for (const descId of collectDescendantTaskIds(taskId, tasks)) {
+      forbidden.add(descId);
+    }
+  }
+  for (const ancId of collectAncestorTaskIds(effectiveParentId, tasks)) {
+    forbidden.add(ancId);
+  }
+
+  // Build effective "waits-on" graph: node -> prerequisites AND parent -> children.
+  // Any candidate that already reaches the target (or its parent when creating a new child)
+  // would form a circular dependency loop if selected as a prerequisite.
+  const waitsOn = new Map<string, string[]>();
+  const addEdge = (from: string, to: string) => {
+    const list = waitsOn.get(from) ?? [];
+    list.push(to);
+    waitsOn.set(from, list);
+  };
+
+  for (const t of tasks) {
+    if (t.parentTaskId && t.parentTaskId !== t.id && taskById.has(t.parentTaskId)) {
+      addEdge(t.parentTaskId, t.id);
+    }
+    for (const depId of t.dependsOnTaskIds ?? []) {
+      if (depId !== t.id && taskById.has(depId)) {
+        addEdge(t.id, depId);
+      }
+    }
+  }
+
+  const targetReachId = taskId ?? (effectiveParentId && taskById.has(effectiveParentId) ? effectiveParentId : null);
+  if (targetReachId) {
+    // Reverse graph traversal from targetReachId finds all nodes that wait on targetReachId
+    const reverseWaits = new Map<string, string[]>();
+    for (const [from, tos] of waitsOn.entries()) {
+      for (const to of tos) {
+        const list = reverseWaits.get(to) ?? [];
+        list.push(from);
+        reverseWaits.set(to, list);
+      }
+    }
+    const queue = [targetReachId];
+    const visited = new Set<string>();
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      if (visited.has(curr)) continue;
+      visited.add(curr);
+      forbidden.add(curr);
+      for (const prev of reverseWaits.get(curr) ?? []) {
+        if (!visited.has(prev)) queue.push(prev);
+      }
+    }
+  }
+
+  return forbidden;
+}
+
+export function sanitizeProjectTaskDependencies(options: {
+  taskId?: string | null;
+  parentTaskId?: string | null;
+  candidateDepIds: string[];
+  tasks: Array<Pick<ProjectTask, 'id' | 'parentTaskId' | 'dependsOnTaskIds'>>;
+}): string[] {
+  const validTaskIds = new Set(options.tasks.map((t) => t.id));
+  const forbidden = getForbiddenDependencyTaskIds(options);
+  const result: string[] = [];
+  for (const rawId of options.candidateDepIds) {
+    const id = rawId?.trim();
+    if (!id || !validTaskIds.has(id) || forbidden.has(id) || result.includes(id)) continue;
+    result.push(id);
+    if (result.length >= 10) break;
+  }
+  return result;
+}
+
 export function computeDueDateFromDays(daysFromNow: number, baseDate = new Date()): string {
   const safeDays = Math.max(0, Math.min(365, Math.round(daysFromNow)));
   const d = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate()));
@@ -327,12 +435,18 @@ export function analyzeProjectTasksGTD(
     return chain;
   };
 
+  const ancestorSetById = new Map<string, Set<string>>();
+  for (const t of tasks) {
+    ancestorSetById.set(t.id, new Set(collectAncestorTaskIds(validParentById.get(t.id) ?? null, tasks)));
+  }
+
   // Build reverse dependency map (prerequisite -> dependent incomplete tasks)
   const directDependents = new Map<string, string[]>();
   for (const t of tasks) {
     if (t.status === 'done') continue;
+    const ancestors = ancestorSetById.get(t.id);
     for (const depId of t.dependsOnTaskIds ?? []) {
-      if (depId === t.id || !taskById.has(depId)) continue;
+      if (depId === t.id || !taskById.has(depId) || ancestors?.has(depId)) continue;
       const list = directDependents.get(depId) ?? [];
       list.push(t.id);
       directDependents.set(depId, list);
@@ -423,9 +537,13 @@ export function analyzeProjectTasksGTD(
       ? 100
       : 0;
 
+    const ownAncestors = ancestorSetById.get(t.id);
     const blockingTasks = (t.dependsOnTaskIds ?? [])
       .map((depId) => taskById.get(depId))
-      .filter((dep): dep is ProjectTask => Boolean(dep && dep.id !== t.id && dep.status !== 'done'));
+      .filter(
+        (dep): dep is ProjectTask =>
+          Boolean(dep && dep.id !== t.id && !ownAncestors?.has(dep.id) && dep.status !== 'done'),
+      );
 
     const isBlocked = t.status !== 'done' && (blockingTasks.length > 0 || hasIncompleteChildren);
     const isReadyNextAction = t.status === 'todo' && !isBlocked && !hasChildren;

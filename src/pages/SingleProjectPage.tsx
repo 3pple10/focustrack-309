@@ -46,7 +46,9 @@ import {
   computeDueDateFromDays,
   formatCompletionPctLabel,
   getChildLevelLabel,
+  getForbiddenDependencyTaskIds,
   getNextActionForMember,
+  sanitizeProjectTaskDependencies,
 } from '../utils/gtd';
 
 type ProjectTab = 'overview' | 'tasks' | 'members' | 'chat';
@@ -215,6 +217,27 @@ export function SingleProjectPage() {
     [isAdmin, sortedTasks, metaById, currentUser?.id],
   );
 
+  const forbiddenAddDepIds = useMemo(
+    () => getForbiddenDependencyTaskIds({ parentTaskId: manualParentTaskId, tasks }),
+    [manualParentTaskId, tasks],
+  );
+  const eligibleAddDeps = useMemo(
+    () => tasks.filter((t) => t.status !== 'done' && !forbiddenAddDepIds.has(t.id)),
+    [tasks, forbiddenAddDepIds],
+  );
+
+  const forbiddenEditDepIds = useMemo(
+    () =>
+      editingTask
+        ? getForbiddenDependencyTaskIds({ taskId: editingTask.id, tasks })
+        : new Set<string>(),
+    [editingTask, tasks],
+  );
+  const eligibleEditDeps = useMemo(
+    () => (editingTask ? tasks.filter((t) => !forbiddenEditDepIds.has(t.id)) : []),
+    [editingTask, tasks, forbiddenEditDepIds],
+  );
+
   if (!project) {
     return (
       <div className="space-y-4">
@@ -304,7 +327,13 @@ export function SingleProjectPage() {
     setEditDesc(task.description);
     setEditPriority(task.priority);
     setEditDueDate(task.dueDate ?? '');
-    setEditDependsOnIds(task.dependsOnTaskIds ?? []);
+    setEditDependsOnIds(
+      sanitizeProjectTaskDependencies({
+        taskId: task.id,
+        candidateDepIds: task.dependsOnTaskIds ?? [],
+        tasks,
+      }),
+    );
   };
 
   const handleSaveTaskEdit = async (e: React.FormEvent) => {
@@ -1398,7 +1427,17 @@ export function SingleProjectPage() {
                 <select
                   id="pt-parent"
                   value={manualParentTaskId ?? ''}
-                  onChange={(e) => setManualParentTaskId(e.target.value || null)}
+                  onChange={(e) => {
+                    const nextParentId = e.target.value || null;
+                    setManualParentTaskId(nextParentId);
+                    setManualDependsOnIds((prev) =>
+                      sanitizeProjectTaskDependencies({
+                        parentTaskId: nextParentId,
+                        candidateDepIds: prev,
+                        tasks,
+                      }),
+                    );
+                  }}
                   className="h-10 w-full rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 text-sm"
                 >
                   <option value="">None (Level 0 — Main Task)</option>
@@ -1521,30 +1560,40 @@ export function SingleProjectPage() {
                 </select>
               </div>
 
-              {tasks.some((t) => t.status !== 'done') && (
+              {eligibleAddDeps.length > 0 ? (
                 <div className="space-y-1.5">
                   <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                     Depends on tasks (optional — unlocks after Admin accepts)
                   </p>
                   <div className="max-h-32 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                    {tasks
-                      .filter((t) => t.status !== 'done')
-                      .map((dep) => (
-                        <label
-                          key={dep.id}
-                          className="flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={manualDependsOnIds.includes(dep.id)}
-                            onChange={() => toggleManualDependency(dep.id)}
-                            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span className="truncate">{dep.title}</span>
-                        </label>
-                      ))}
+                    {eligibleAddDeps.map((dep) => (
+                      <label
+                        key={dep.id}
+                        className="flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={manualDependsOnIds.includes(dep.id)}
+                          onChange={() => toggleManualDependency(dep.id)}
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="truncate">{dep.title}</span>
+                      </label>
+                    ))}
                   </div>
+                  {manualParentTaskId && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Parent/ancestor tasks are excluded to prevent circular loops.
+                    </p>
+                  )}
                 </div>
+              ) : (
+                manualParentTaskId &&
+                tasks.some((t) => t.status !== 'done') && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    No eligible prerequisite tasks here — parent/ancestor tasks cannot be selected as requirements to avoid circular loops.
+                  </p>
+                )
               )}
 
               <div className="flex justify-end gap-2">
@@ -1642,29 +1691,30 @@ export function SingleProjectPage() {
                   </span>
                 </p>
               )}
-              {editingTask && tasks.filter((t) => t.id !== editingTask.id).length > 0 && (
+              {editingTask && eligibleEditDeps.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
                     Depends on tasks (optional)
                   </p>
                   <div className="max-h-28 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-                    {tasks
-                      .filter((t) => t.id !== editingTask.id)
-                      .map((dep) => (
-                        <label
-                          key={dep.id}
-                          className="flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={editDependsOnIds.includes(dep.id)}
-                            onChange={() => toggleEditDependency(dep.id)}
-                            className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span className="truncate">{dep.title}</span>
-                        </label>
-                      ))}
+                    {eligibleEditDeps.map((dep) => (
+                      <label
+                        key={dep.id}
+                        className="flex items-center gap-2.5 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={editDependsOnIds.includes(dep.id)}
+                          onChange={() => toggleEditDependency(dep.id)}
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="truncate">{dep.title}</span>
+                      </label>
+                    ))}
                   </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Parent, child, and circular dependencies are excluded automatically.
+                  </p>
                 </div>
               )}
               <div className="flex justify-end gap-2">

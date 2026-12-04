@@ -80,6 +80,7 @@ import {
   computeParentAutoRollups,
   getTaskDepth,
   MAX_TASK_DEPTH,
+  sanitizeProjectTaskDependencies,
   type ParentRollupPatch,
 } from '../utils/gtd';
 import {
@@ -2691,7 +2692,11 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
         input.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.dueDate.trim())
           ? input.dueDate.trim().slice(0, 20)
           : null;
-      const cleanDeps = Array.from(new Set((input.dependsOnTaskIds ?? []).filter(Boolean))).slice(0, 10);
+      const cleanDeps = sanitizeProjectTaskDependencies({
+        parentTaskId: resolvedParentId,
+        candidateDepIds: input.dependsOnTaskIds ?? [],
+        tasks: existingTasks,
+      });
       const taskId = makeId('prjt');
       const nowIso = new Date().toISOString();
       const created: ProjectTask = {
@@ -2972,6 +2977,13 @@ export function TrackFlowProvider({ children }: { children: React.ReactNode }) {
 
       const nowIso = new Date().toISOString();
       const effectivePatch = { ...patch };
+      if (effectivePatch.dependsOnTaskIds !== undefined) {
+        effectivePatch.dependsOnTaskIds = sanitizeProjectTaskDependencies({
+          taskId,
+          candidateDepIds: effectivePatch.dependsOnTaskIds,
+          tasks: existingTasks,
+        });
+      }
       if (hasChildren) {
         delete effectivePatch.dueDate;
         delete effectivePatch.assigneeMemberId;
